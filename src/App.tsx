@@ -65,6 +65,12 @@ import {
   usernameToAuthIdentifier,
 } from './lib/auth';
 import { recordAuditLog, recordGpsCheckIn } from './lib/campaignService';
+import type { DelegateMergeSettings } from './data/slpp14thDelegates';
+import {
+  createOfficialMatchLookup,
+  loadDelegateMergeSettings,
+  saveDelegateMergeSettings,
+} from './lib/delegateInsights';
 import {
   exportCampaignExcel,
   exportDelegatesPdf,
@@ -120,6 +126,10 @@ function CampaignAppShell() {
 
   // Navigation & Responsive Drawer
   const [activeTab, setActiveTab] = useState<NavTab>('analytics');
+  const [delegatesSubTab, setDelegatesSubTab] = useState<'roster' | 'merge'>('roster');
+  const [mergeSettings, setMergeSettings] = useState<DelegateMergeSettings>(
+    loadDelegateMergeSettings
+  );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Domain Data State
@@ -522,6 +532,21 @@ function CampaignAppShell() {
       }
     },
     [userAccount, settings.requireBiometricForSensitive]
+  );
+
+  const handleUpdateMergeSettings = useCallback((next: DelegateMergeSettings) => {
+    setMergeSettings(next);
+    saveDelegateMergeSettings(next);
+  }, []);
+
+  const handleOpenDelegatesMerge = useCallback(() => {
+    setDelegatesSubTab('merge');
+    setActiveTab('delegates');
+  }, []);
+
+  const matchLookup = useMemo(
+    () => createOfficialMatchLookup(delegates, mergeSettings),
+    [delegates, mergeSettings]
   );
 
   // Territory-Filtered Views
@@ -1102,7 +1127,10 @@ function CampaignAppShell() {
               checkIns={checkIns}
               settings={settings}
               filter={territoryFilter}
-              onExportPdf={() => exportDelegatesPdf(filteredDelegates, scopeLabel)}
+              matchLookup={matchLookup}
+              showVerifiedBadges={mergeSettings.showVerifiedBadges}
+              onOpenDelegatesMerge={handleOpenDelegatesMerge}
+              onExportPdf={() => exportDelegatesPdf(filteredDelegates, scopeLabel, matchLookup)}
               onExportExcel={() =>
                 exportCampaignExcel({
                   delegates: filteredDelegates,
@@ -1111,6 +1139,7 @@ function CampaignAppShell() {
                   auditLogs,
                   settings,
                   scopeLabel,
+                  matchLookup,
                 })
               }
             />
@@ -1122,6 +1151,9 @@ function CampaignAppShell() {
               territories={territories}
               checkIns={checkIns}
               mapsQuotaExceeded={mapsQuotaExceeded}
+              matchLookup={matchLookup}
+              showVerifiedBadges={mergeSettings.showVerifiedBadges}
+              onOpenDelegatesMerge={handleOpenDelegatesMerge}
               onCheckIn={async (params) => {
                 const del = delegates.find((d) => d.id === params.delegateId);
                 if (!del) return;
@@ -1148,12 +1180,17 @@ function CampaignAppShell() {
           {activeTab === 'delegates' && (
             <DelegatesManager
               delegates={filteredDelegates}
+              allDelegates={delegates}
               territories={territories}
               currentUserUid={firebaseUser.uid}
               currentUserRole={userAccount.role}
               viewerIds={viewerIds}
+              mergeSettings={mergeSettings}
+              onUpdateMergeSettings={handleUpdateMergeSettings}
+              subTab={delegatesSubTab}
+              onChangeSubTab={setDelegatesSubTab}
               onAudit={(action, summary) => handleAudit(action, summary, 'delegate')}
-              onExportPdf={(enriched) => exportDelegatesPdf(enriched, scopeLabel)}
+              onExportPdf={(enriched) => exportDelegatesPdf(enriched, scopeLabel, matchLookup)}
               onExportExcel={(enriched) =>
                 exportCampaignExcel({
                   delegates: enriched,
@@ -1162,6 +1199,7 @@ function CampaignAppShell() {
                   auditLogs,
                   settings,
                   scopeLabel,
+                  matchLookup,
                 })
               }
             />
@@ -1170,12 +1208,15 @@ function CampaignAppShell() {
           {activeTab === 'donations' && (
             <DonationsTracker
               donations={filteredDonations}
+              delegates={delegates}
               territories={territories}
               settings={settings}
               currentUserUid={firebaseUser.uid}
               currentUserName={userAccount.displayName}
               currentUserRole={userAccount.role}
               viewerIds={viewerIds}
+              matchLookup={matchLookup}
+              showVerifiedBadges={mergeSettings.showVerifiedBadges}
               requireBiometricCheck={requireBiometricCheck}
               onAudit={(action, summary) => handleAudit(action, summary, 'donation')}
               onExportPdf={() =>
@@ -1189,6 +1230,7 @@ function CampaignAppShell() {
                   auditLogs,
                   settings,
                   scopeLabel,
+                  matchLookup,
                 })
               }
             />
@@ -1197,12 +1239,17 @@ function CampaignAppShell() {
           {activeTab === 'admin' && userAccount.role === 'super_admin' && (
             <SuperAdminConsole
               users={usersList}
+              delegates={delegates}
               territories={territories}
               auditLogs={auditLogs}
               settings={settings}
               currentUserUid={firebaseUser.uid}
               unexportedLogCount={unexportedLogCount}
               pdfEncryptionPassword={pdfEncryptionPassword}
+              matchLookup={matchLookup}
+              mergeSettings={mergeSettings}
+              onUpdateMergeSettings={handleUpdateMergeSettings}
+              onOpenDelegatesMerge={handleOpenDelegatesMerge}
               onChangePdfEncryptionPassword={setPdfEncryptionPassword}
               onManualEncryptedLogExport={handleManualEncryptedLogExport}
               requireBiometricCheck={requireBiometricCheck}

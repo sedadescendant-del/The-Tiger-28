@@ -1,6 +1,8 @@
 import ExcelJS from 'exceljs';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import { SLPP_14TH_DELEGATE_LIST } from '../data/slpp14thDelegates';
+import type { OfficialMatchLookup } from './delegateInsights';
 import { toIsoString } from './firebase';
 import type {
   AuditLogEntry,
@@ -87,29 +89,52 @@ async function addBrandedHeader(
 
 export async function exportDelegatesPdf(
   delegates: DelegateRecord[],
-  scopeLabel: string
+  scopeLabel: string,
+  matchLookup?: OfficialMatchLookup
 ): Promise<void> {
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const matchedInExport = matchLookup
+    ? delegates.filter((d) => Boolean(matchLookup.getOfficialMatchForDelegate(d))).length
+    : 0;
+  const subtitle = matchLookup
+    ? `Scope: ${scopeLabel} · Records: ${delegates.length} · 14th NDC Verified: ${matchedInExport}`
+    : `Scope: ${scopeLabel} · Records: ${delegates.length}`;
   const startY = await addBrandedHeader(
     doc,
     'Grassroots Delegates & Field Volunteers Roster',
-    `Scope: ${scopeLabel} · Records: ${delegates.length}`
+    subtitle
   );
 
   autoTable(doc, {
     startY,
-    head: [['Full Name', 'Position', 'Sex', 'Telephone', 'Address', 'Territory Hierarchy', 'Status', 'Coordinates']],
-    body: delegates.map((d) => [
-      d.fullName,
-      d.position,
-      d.sex,
-      d.telephone || 'Protected',
-      d.address || 'Protected',
-      d.territoryPath,
-      d.status.toUpperCase(),
-      `${d.lat.toFixed(4)}, ${d.lng.toFixed(4)}`,
-    ]),
-    styles: { fontSize: 8, cellPadding: 2.5 },
+    head: [
+      [
+        'Full Name',
+        'Position',
+        'Sex',
+        'Telephone',
+        'Address',
+        'Territory Hierarchy',
+        '14th NDC Match',
+        'Status',
+        'Coordinates',
+      ],
+    ],
+    body: delegates.map((d) => {
+      const m = matchLookup?.getOfficialMatchForDelegate(d);
+      return [
+        d.fullName,
+        d.position,
+        d.sex,
+        d.telephone || 'Protected',
+        d.address || 'Protected',
+        d.territoryPath,
+        m ? `${m.category} (p.${m.page})` : 'Unlinked',
+        d.status.toUpperCase(),
+        `${d.lat.toFixed(4)}, ${d.lng.toFixed(4)}`,
+      ];
+    }),
+    styles: { fontSize: 7.5, cellPadding: 2.2 },
     headStyles: { fillColor: [6, 78, 59], textColor: [255, 255, 255], fontStyle: 'bold' },
     alternateRowStyles: { fillColor: [240, 253, 244] },
   });
@@ -217,8 +242,9 @@ export async function exportCampaignExcel(params: {
   auditLogs: AuditLogEntry[];
   settings: CampaignSettings;
   scopeLabel: string;
+  matchLookup?: OfficialMatchLookup;
 }): Promise<void> {
-  const { delegates, donations, territories, auditLogs, settings, scopeLabel } = params;
+  const { delegates, donations, territories, auditLogs, settings, scopeLabel, matchLookup } = params;
   const workbook = new ExcelJS.Workbook();
   workbook.creator = 'AK 28 Movement Victory Mapping System';
   workbook.created = new Date();
@@ -233,7 +259,7 @@ export async function exportCampaignExcel(params: {
   // Sheet 1: Summary
   const summarySheet = workbook.addWorksheet('Executive Summary');
   summarySheet.columns = [
-    { header: 'Metric', key: 'metric', width: 34 },
+    { header: 'Metric', key: 'metric', width: 36 },
     { header: 'Value', key: 'value', width: 42 },
   ];
   styleHeader(summarySheet.getRow(1));
@@ -244,6 +270,14 @@ export async function exportCampaignExcel(params: {
     { metric: 'Filter Scope', value: scopeLabel },
     { metric: 'Total Delegates / Volunteers', value: delegates.length },
     { metric: 'Active Field Units', value: delegates.filter((d) => d.status === 'on_field').length },
+    ...(matchLookup
+      ? [
+          { metric: '14th NDC Official Entries', value: matchLookup.totalOfficial },
+          { metric: '14th NDC Matched in Roster', value: matchLookup.matchedOfficialCount },
+          { metric: '14th NDC Pending Merge', value: matchLookup.pendingOfficialCount },
+          { metric: '14th NDC Merge Coverage', value: `${matchLookup.coveragePct}%` },
+        ]
+      : []),
     { metric: 'Territory Units Configured', value: territories.length },
     { metric: 'Verified Donations Total', value: `${settings.defaultCurrency} ${verifiedSum.toLocaleString()}` },
     { metric: 'Exported At', value: new Date().toISOString() },
@@ -258,12 +292,16 @@ export async function exportCampaignExcel(params: {
     { header: 'Telephone', key: 'telephone', width: 18 },
     { header: 'Address', key: 'address', width: 30 },
     { header: 'Territory Hierarchy', key: 'territoryPath', width: 40 },
+    { header: '14th NDC Category', key: 'officialCategory', width: 26 },
+    { header: '14th NDC Page', key: 'officialPage', width: 14 },
+    { header: 'Official Region / District', key: 'officialArea', width: 28 },
     { header: 'Status', key: 'status', width: 12 },
     { header: 'Latitude', key: 'lat', width: 14 },
     { header: 'Longitude', key: 'lng', width: 14 },
   ];
   styleHeader(delSheet.getRow(1));
-  delegates.forEach((d) =>
+  delegates.forEach((d) => {
+    const m = matchLookup?.getOfficialMatchForDelegate(d);
     delSheet.addRow({
       fullName: d.fullName,
       position: d.position,
@@ -271,11 +309,14 @@ export async function exportCampaignExcel(params: {
       telephone: d.telephone || 'Protected',
       address: d.address || 'Protected',
       territoryPath: d.territoryPath,
+      officialCategory: m ? m.category : 'Unlinked',
+      officialPage: m ? m.page : '',
+      officialArea: m ? `${m.region} / ${m.district}` : '',
       status: d.status,
       lat: d.lat,
       lng: d.lng,
-    })
-  );
+    });
+  });
 
   // Sheet 3: Donations
   const donSheet = workbook.addWorksheet('Donations');
@@ -350,6 +391,35 @@ export async function exportCampaignExcel(params: {
       summary: l.summary,
     })
   );
+
+  // Sheet 6: 14th NDC Official List
+  const officialSheet = workbook.addWorksheet('14th NDC Official List');
+  officialSheet.columns = [
+    { header: 'Full Name', key: 'fullName', width: 30 },
+    { header: 'Position', key: 'position', width: 26 },
+    { header: 'Category', key: 'category', width: 28 },
+    { header: 'Region', key: 'region', width: 18 },
+    { header: 'District', key: 'district', width: 22 },
+    { header: 'Constituency', key: 'constituency', width: 20 },
+    { header: 'PDF Page', key: 'page', width: 10 },
+    { header: 'Merge Status', key: 'mergeStatus', width: 14 },
+    { header: 'Linked Roster Name', key: 'linkedName', width: 26 },
+  ];
+  styleHeader(officialSheet.getRow(1));
+  SLPP_14TH_DELEGATE_LIST.forEach((entry) => {
+    const matched = matchLookup?.getRosterMatchForEntry(entry);
+    officialSheet.addRow({
+      fullName: entry.fullName,
+      position: entry.position,
+      category: entry.category,
+      region: entry.region,
+      district: entry.district,
+      constituency: entry.constituency,
+      page: entry.page,
+      mergeStatus: matched ? 'Matched' : 'Pending',
+      linkedName: matched ? matched.fullName : '',
+    });
+  });
 
   const buffer = await workbook.xlsx.writeBuffer();
   const blob = new Blob([buffer], {

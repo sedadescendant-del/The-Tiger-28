@@ -10,7 +10,16 @@ import {
   AreaChart,
   Area,
 } from 'recharts';
-import { FileSpreadsheet, FileText, Users, MapPin, Wallet, Activity } from 'lucide-react';
+import {
+  Activity,
+  CheckCircle2,
+  FileSpreadsheet,
+  FileText,
+  GitMerge,
+  MapPin,
+  Users,
+  Wallet,
+} from 'lucide-react';
 import type {
   CampaignSettings,
   DelegateRecord,
@@ -19,6 +28,7 @@ import type {
   TerritoryFilter,
   TerritoryUnit,
 } from '../types/campaign';
+import type { OfficialMatchLookup } from '../lib/delegateInsights';
 import { formatTimestamp, toIsoString } from '../lib/firebase';
 
 interface Props {
@@ -28,6 +38,9 @@ interface Props {
   checkIns: GpsCheckIn[];
   settings: CampaignSettings;
   filter: TerritoryFilter;
+  matchLookup?: OfficialMatchLookup;
+  showVerifiedBadges?: boolean;
+  onOpenDelegatesMerge?: () => void;
   onExportPdf: () => void;
   onExportExcel: () => void;
 }
@@ -39,6 +52,9 @@ export const AnalyticsDashboard: React.FC<Props> = ({
   checkIns,
   settings,
   filter,
+  matchLookup,
+  showVerifiedBadges = true,
+  onOpenDelegatesMerge,
   onExportPdf,
   onExportExcel,
 }) => {
@@ -93,11 +109,15 @@ export const AnalyticsDashboard: React.FC<Props> = ({
     a.day.localeCompare(b.day)
   );
 
-  // Demographics Breakdown
+  // Demographics & 14th NDC Verification Breakdown
   const maleCount = delegates.filter((d) => d.sex === 'Male').length;
   const femaleCount = delegates.filter((d) => d.sex === 'Female').length;
   const otherCount = delegates.filter((d) => d.sex === 'Other').length;
   const totalDel = Math.max(1, delegates.length);
+  const verifiedRosterCount = matchLookup
+    ? delegates.filter((d) => Boolean(matchLookup.getOfficialMatchForDelegate(d))).length
+    : 0;
+  const unlinkedRosterCount = Math.max(0, delegates.length - verifiedRosterCount);
 
   // Level counts
   const levelCounts = {
@@ -154,6 +174,7 @@ export const AnalyticsDashboard: React.FC<Props> = ({
           <p className="text-xs text-slate-500 mt-1.5">
             {delegates.filter((d) => d.status === 'on_field').length} on field ·{' '}
             {delegates.filter((d) => d.status === 'active').length} standby
+            {matchLookup && showVerifiedBadges && ` · ${verifiedRosterCount} 14th NDC`}
           </p>
         </div>
 
@@ -310,18 +331,32 @@ export const AnalyticsDashboard: React.FC<Props> = ({
               Recent Field GPS Telemetry
             </h4>
             <div className="divide-y divide-slate-100">
-              {checkIns.slice(0, 4).map((c) => (
-                <div key={c.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div>
-                    <span className="font-semibold text-slate-900">{c.delegateName}</span>
-                    <span className="text-slate-400 mx-1.5">·</span>
-                    <span className="text-slate-600">{c.territoryPath}</span>
+              {checkIns.slice(0, 4).map((c) => {
+                const match = matchLookup?.getOfficialMatchForDelegate({
+                  id: c.delegateId,
+                  fullName: c.delegateName,
+                });
+                return (
+                  <div key={c.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div>
+                      <span className="font-semibold text-slate-900 inline-flex items-center gap-1">
+                        {c.delegateName}
+                        {match && showVerifiedBadges && (
+                          <CheckCircle2
+                            className="w-3.5 h-3.5 text-emerald-600 shrink-0"
+                            aria-label={`14th NDC verified: ${match.category}`}
+                          />
+                        )}
+                      </span>
+                      <span className="text-slate-400 mx-1.5">·</span>
+                      <span className="text-slate-600">{c.territoryPath}</span>
+                    </div>
+                    <div className="font-mono text-slate-500 tabular-nums">
+                      {c.lat.toFixed(4)}, {c.lng.toFixed(4)} · {formatTimestamp(c.createdAt)}
+                    </div>
                   </div>
-                  <div className="font-mono text-slate-500 tabular-nums">
-                    {c.lat.toFixed(4)}, {c.lng.toFixed(4)} · {formatTimestamp(c.createdAt)}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
               {checkIns.length === 0 && (
                 <p className="py-3 text-xs text-slate-500">No field check-ins recorded yet.</p>
               )}
@@ -360,6 +395,21 @@ export const AnalyticsDashboard: React.FC<Props> = ({
             })}
           </div>
 
+          {matchLookup && (
+            <div className="pt-3 border-t border-slate-100 space-y-2">
+              <div className="flex justify-between text-xs">
+                <span className="font-semibold text-slate-700">14th NDC Verification</span>
+                <span className="font-mono text-emerald-800 tabular-nums">
+                  {verifiedRosterCount} / {delegates.length} in view
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-[11px] text-slate-500 font-mono tabular-nums">
+                <span>{verifiedRosterCount} official matches</span>
+                <span>{unlinkedRosterCount} local/unlinked</span>
+              </div>
+            </div>
+          )}
+
           <div className="pt-3 border-t border-slate-100 space-y-2">
             <div className="flex justify-between text-xs">
               <span className="font-semibold text-slate-700">Campaign Goal Progress</span>
@@ -380,6 +430,121 @@ export const AnalyticsDashboard: React.FC<Props> = ({
           </div>
         </div>
       </div>
+
+      {/* 14th National Delegate Conference Alignment Panel */}
+      {matchLookup && (
+        <div className="bg-white text-slate-900 rounded-xl border border-emerald-200 p-5 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="font-display font-bold text-base text-slate-900">
+                14th National Delegate List Alignment
+              </h3>
+              <p className="text-xs text-slate-500">
+                Live cross-check of the active roster against all{' '}
+                {matchLookup.totalOfficial.toLocaleString()} endorsed SLPP 2025 delegates
+              </p>
+            </div>
+            {onOpenDelegatesMerge && (
+              <button
+                type="button"
+                onClick={onOpenDelegatesMerge}
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-amber-400 text-[#052E16] text-xs font-bold hover:bg-amber-300 transition-colors whitespace-nowrap shrink-0"
+              >
+                <GitMerge className="w-3.5 h-3.5" />
+                Open Merge Settings
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200">
+              <div className="text-[11px] font-semibold text-slate-500 uppercase">Official List</div>
+              <div className="font-mono text-xl font-bold text-slate-900 tabular-nums mt-0.5">
+                {matchLookup.totalOfficial.toLocaleString()}
+              </div>
+            </div>
+            <div className="p-3.5 rounded-lg bg-emerald-50/70 border border-emerald-100">
+              <div className="text-[11px] font-semibold text-emerald-700 uppercase">Matched</div>
+              <div className="font-mono text-xl font-bold text-emerald-900 tabular-nums mt-0.5">
+                {matchLookup.matchedOfficialCount.toLocaleString()}
+              </div>
+            </div>
+            <div className="p-3.5 rounded-lg bg-amber-50/70 border border-amber-200">
+              <div className="text-[11px] font-semibold text-amber-800 uppercase">Pending Merge</div>
+              <div className="font-mono text-xl font-bold text-amber-800 tabular-nums mt-0.5">
+                {matchLookup.pendingOfficialCount.toLocaleString()}
+              </div>
+            </div>
+            <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 flex flex-col justify-between">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 uppercase">
+                <span>Coverage</span>
+                <span className="font-mono text-emerald-800 tabular-nums">
+                  {matchLookup.coveragePct}%
+                </span>
+              </div>
+              <div className="h-2 w-full bg-slate-200 rounded-full overflow-hidden mt-2">
+                <div
+                  className="h-full bg-emerald-700 transition-all duration-300"
+                  style={{ width: `${Math.min(100, matchLookup.coveragePct)}%` }}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 pt-1">
+            <div>
+              <h4 className="text-xs font-semibold text-slate-700 mb-2.5">
+                Regional Official List Coverage
+              </h4>
+              <div className="space-y-2.5">
+                {matchLookup.regionStats.map((reg) => (
+                  <div key={reg.label} className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-slate-700 font-medium truncate pr-2">{reg.label}</span>
+                      <span className="font-mono text-[11px] text-slate-600 tabular-nums shrink-0">
+                        {reg.matched} / {reg.total} ({reg.pct}%)
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-700"
+                        style={{ width: `${Math.min(100, reg.pct)}%` }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <h4 className="text-xs font-semibold text-slate-700 mb-2.5">
+                Top Delegate Categories (Matched / Official)
+              </h4>
+              <div className="space-y-2.5">
+                {[...matchLookup.categoryStats]
+                  .sort((a, b) => b.total - a.total)
+                  .slice(0, 7)
+                  .map((cat) => (
+                    <div key={cat.label} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-slate-700 font-medium truncate pr-2">{cat.label}</span>
+                        <span className="font-mono text-[11px] text-slate-600 tabular-nums shrink-0">
+                          {cat.matched} / {cat.total} ({cat.pct}%)
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-amber-500"
+                          style={{ width: `${Math.min(100, cat.pct)}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

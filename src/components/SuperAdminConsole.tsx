@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import {
+  CheckCircle2,
   FileLock2,
   Fingerprint,
+  GitMerge,
   Layers,
   Plus,
   Save,
@@ -16,11 +18,15 @@ import {
   deleteTerritoryUnit,
   updateCampaignSettings,
 } from '../lib/campaignService';
+import type { DelegateMergeSettings } from '../data/slpp14thDelegates';
+import type { OfficialMatchLookup } from '../lib/delegateInsights';
 import { formatTimestamp } from '../lib/firebase';
 import type {
   AuditLogEntry,
   CampaignSettings,
   CurrencyCode,
+  DelegateRecord,
+  DelegateStatus,
   TerritoryLevel,
   TerritoryUnit,
   UserAccount,
@@ -30,12 +36,17 @@ import type {
 
 interface Props {
   users: UserAccount[];
+  delegates?: DelegateRecord[];
   territories: TerritoryUnit[];
   auditLogs: AuditLogEntry[];
   settings: CampaignSettings;
   currentUserUid: string;
   unexportedLogCount: number;
   pdfEncryptionPassword: string;
+  matchLookup?: OfficialMatchLookup;
+  mergeSettings?: DelegateMergeSettings;
+  onUpdateMergeSettings?: (next: DelegateMergeSettings) => void;
+  onOpenDelegatesMerge?: () => void;
   onChangePdfEncryptionPassword: (next: string) => void;
   onManualEncryptedLogExport: () => Promise<void>;
   requireBiometricCheck: (actionLabel: string, onVerified: () => Promise<void>) => void;
@@ -46,12 +57,17 @@ type AdminTab = 'users' | 'territories' | 'settings' | 'logs';
 
 export const SuperAdminConsole: React.FC<Props> = ({
   users,
+  delegates = [],
   territories,
   auditLogs,
   settings,
   currentUserUid,
   unexportedLogCount,
   pdfEncryptionPassword,
+  matchLookup,
+  mergeSettings,
+  onUpdateMergeSettings,
+  onOpenDelegatesMerge,
   onChangePdfEncryptionPassword,
   onManualEncryptedLogExport,
   requireBiometricCheck,
@@ -276,10 +292,28 @@ export const SuperAdminConsole: React.FC<Props> = ({
               <tbody className="divide-y divide-slate-100 text-xs">
                 {users.map((u) => {
                   const isSelf = u.uid === currentUserUid;
+                  const officialMatch = matchLookup?.getOfficialMatchForName(u.displayName);
+                  const rosterMatch = !officialMatch
+                    ? matchLookup?.getRosterMatchForName(u.displayName)
+                    : undefined;
                   return (
                     <tr key={u.uid} className="hover:bg-emerald-50/40">
-                      <td className="py-3 px-4 font-semibold text-slate-900">
-                        {u.displayName} {isSelf && <span className="text-emerald-700">(You)</span>}
+                      <td className="py-3 px-4">
+                        <div className="font-semibold text-slate-900">
+                          {u.displayName}{' '}
+                          {isSelf && <span className="text-emerald-700">(You)</span>}
+                        </div>
+                        {officialMatch && (
+                          <div className="text-[11px] font-semibold text-emerald-700 mt-0.5 inline-flex items-center gap-1">
+                            <CheckCircle2 className="w-3 h-3 shrink-0" />
+                            14th NDC · {officialMatch.category} (p.{officialMatch.page})
+                          </div>
+                        )}
+                        {rosterMatch && (
+                          <div className="text-[11px] text-emerald-700 mt-0.5">
+                            Roster Delegate · {rosterMatch.position}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-4 font-mono text-[11px] text-slate-600">
                         {u.username || `${u.uid.slice(0, 12)}...`}
@@ -524,7 +558,22 @@ export const SuperAdminConsole: React.FC<Props> = ({
               </h3>
             </div>
             <div className="max-h-[480px] overflow-y-auto divide-y divide-slate-100">
-              {territories.map((t) => (
+              {territories.map((t) => {
+                const rosterCount = delegates.filter(
+                  (d) =>
+                    (t.level === 'region' && d.regionId === t.id) ||
+                    (t.level === 'district' && d.districtId === t.id) ||
+                    (t.level === 'constituent' && d.constituentId === t.id) ||
+                    (t.level === 'section' && d.sectionId === t.id) ||
+                    (t.level === 'zone' && d.zoneId === t.id)
+                ).length;
+                const officialStats =
+                  t.level === 'region'
+                    ? matchLookup?.countOfficialForRegion(t.name)
+                    : t.level === 'district'
+                      ? matchLookup?.countOfficialForDistrict(t.name)
+                      : undefined;
+                return (
                 <div
                   key={t.id}
                   className="px-5 py-3 flex items-center justify-between gap-3 text-xs hover:bg-emerald-50/40"
@@ -535,7 +584,11 @@ export const SuperAdminConsole: React.FC<Props> = ({
                       <span className="font-mono text-slate-500 font-normal">({t.code})</span>
                     </div>
                     <div className="text-slate-500 capitalize">
-                      {t.level} · Target: {t.targetVolunteers} volunteers ·{' '}
+                      {t.level} · Roster: {rosterCount}
+                      {officialStats
+                        ? ` · 14th NDC: ${officialStats.matched}/${officialStats.total}`
+                        : ''}{' '}
+                      · Target: {t.targetVolunteers} ·{' '}
                       <span className="font-mono">
                         {t.lat.toFixed(4)}, {t.lng.toFixed(4)}
                       </span>
@@ -557,7 +610,8 @@ export const SuperAdminConsole: React.FC<Props> = ({
                     <Trash2 className="w-4 h-4" />
                   </button>
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         </div>
@@ -711,6 +765,135 @@ export const SuperAdminConsole: React.FC<Props> = ({
               Save System Settings
             </button>
           </div>
+
+          {mergeSettings && onUpdateMergeSettings && (
+            <div className="pt-5 border-t border-slate-200 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h4 className="font-display font-bold text-sm text-slate-900">
+                    14th National Delegate List Merge Standards
+                  </h4>
+                  <p className="text-xs text-slate-500">
+                    Shared settings applied across Delegates, Analytics, Victory Map, Donations, and Exports
+                    {matchLookup &&
+                      ` · ${matchLookup.matchedOfficialCount}/${matchLookup.totalOfficial} matched (${matchLookup.coveragePct}%)`}
+                  </p>
+                </div>
+                {onOpenDelegatesMerge && (
+                  <button
+                    type="button"
+                    onClick={onOpenDelegatesMerge}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-400 text-[#052E16] text-xs font-bold hover:bg-amber-300"
+                  >
+                    <GitMerge className="w-3.5 h-3.5" />
+                    Open Merge Panel
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <label className="flex items-center gap-2.5 text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={mergeSettings.autoMatchEnabled}
+                    onChange={(e) =>
+                      onUpdateMergeSettings({
+                        ...mergeSettings,
+                        autoMatchEnabled: e.target.checked,
+                      })
+                    }
+                    className="w-4 h-4 accent-emerald-800"
+                  />
+                  Auto-match names against 14th NDC list
+                </label>
+
+                <label className="flex items-center gap-2.5 text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={mergeSettings.stripHonorifics}
+                    onChange={(e) =>
+                      onUpdateMergeSettings({
+                        ...mergeSettings,
+                        stripHonorifics: e.target.checked,
+                      })
+                    }
+                    className="w-4 h-4 accent-emerald-800"
+                  />
+                  Ignore honorific titles during matching
+                </label>
+
+                <label className="flex items-center gap-2.5 text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={mergeSettings.showVerifiedBadges}
+                    onChange={(e) =>
+                      onUpdateMergeSettings({
+                        ...mergeSettings,
+                        showVerifiedBadges: e.target.checked,
+                      })
+                    }
+                    className="w-4 h-4 accent-emerald-800"
+                  />
+                  Show verified 14th NDC labels app-wide
+                </label>
+
+                <label className="flex items-center gap-2.5 text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={mergeSettings.preferDocumentPosition}
+                    onChange={(e) =>
+                      onUpdateMergeSettings({
+                        ...mergeSettings,
+                        preferDocumentPosition: e.target.checked,
+                      })
+                    }
+                    className="w-4 h-4 accent-emerald-800"
+                  />
+                  Prefer official conference position on merge
+                </label>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Default Merge Status
+                  </label>
+                  <select
+                    value={mergeSettings.defaultMergeStatus}
+                    onChange={(e) =>
+                      onUpdateMergeSettings({
+                        ...mergeSettings,
+                        defaultMergeStatus: e.target.value as DelegateStatus,
+                      })
+                    }
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md bg-white"
+                  >
+                    <option value="active">Active</option>
+                    <option value="on_field">On Field</option>
+                    <option value="inactive">Inactive</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Batch Merge Size
+                  </label>
+                  <select
+                    value={mergeSettings.batchMergeSize}
+                    onChange={(e) =>
+                      onUpdateMergeSettings({
+                        ...mergeSettings,
+                        batchMergeSize: Number(e.target.value) as 10 | 20 | 25,
+                      })
+                    }
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md bg-white"
+                  >
+                    <option value={10}>10 per batch</option>
+                    <option value={20}>20 per batch</option>
+                    <option value={25}>25 per batch</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          )}
         </form>
       )}
 
@@ -733,7 +916,11 @@ export const SuperAdminConsole: React.FC<Props> = ({
               </div>
               <p className="text-[11px] text-slate-500">
                 Automatically exports a password-encrypted PDF archive once{' '}
-                {settings.autoExportLogThreshold} new audit events accumulate.
+                {settings.autoExportLogThreshold} new audit events accumulate. Delegate events logged:{' '}
+                <span className="font-mono font-semibold text-slate-700">
+                  {auditLogs.filter((l) => l.category === 'delegate').length}
+                </span>
+                .
               </p>
             </div>
 

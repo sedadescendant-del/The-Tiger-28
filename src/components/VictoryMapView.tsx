@@ -10,7 +10,18 @@ import {
   useApiLoadingStatus,
   useMap,
 } from '@vis.gl/react-google-maps';
-import { Crosshair, MapPin, Navigation, Radio, UserCheck } from 'lucide-react';
+import {
+  CheckCircle2,
+  Crosshair,
+  ExternalLink,
+  GitMerge,
+  MapPin,
+  Navigation,
+  Radio,
+  UserCheck,
+} from 'lucide-react';
+import { DELEGATE_DOCUMENT_URL } from '../data/slpp14thDelegates';
+import type { OfficialMatchLookup } from '../lib/delegateInsights';
 import type { DelegateRecord, GpsCheckIn, TerritoryUnit } from '../types/campaign';
 import { formatTimestamp } from '../lib/firebase';
 
@@ -19,6 +30,9 @@ interface Props {
   territories: TerritoryUnit[];
   checkIns: GpsCheckIn[];
   mapsQuotaExceeded: boolean;
+  matchLookup?: OfficialMatchLookup;
+  showVerifiedBadges?: boolean;
+  onOpenDelegatesMerge?: () => void;
   onCheckIn: (params: {
     delegateId: string;
     lat: number;
@@ -124,6 +138,9 @@ export const VictoryMapView: React.FC<Props> = ({
   territories,
   checkIns,
   mapsQuotaExceeded,
+  matchLookup,
+  showVerifiedBadges = true,
+  onOpenDelegatesMerge,
   onCheckIn,
 }) => {
   const mapsApiKey = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined) || '';
@@ -153,6 +170,16 @@ export const VictoryMapView: React.FC<Props> = ({
     if (!selectedDelegate) return null;
     return delegates.find((d) => d.id === selectedDelegate.id) ?? null;
   }, [delegates, selectedDelegate]);
+
+  const activeSelectedOfficialMatch = useMemo(() => {
+    if (!activeSelectedDelegate || !matchLookup) return undefined;
+    return matchLookup.getOfficialMatchForDelegate(activeSelectedDelegate);
+  }, [activeSelectedDelegate, matchLookup]);
+
+  const verifiedMappedCount = useMemo(() => {
+    if (!matchLookup) return 0;
+    return delegates.filter((d) => Boolean(matchLookup.getOfficialMatchForDelegate(d))).length;
+  }, [delegates, matchLookup]);
 
   const defaultCenter = delegates[0]
     ? { lat: delegates[0].lat, lng: delegates[0].lng }
@@ -230,13 +257,32 @@ export const VictoryMapView: React.FC<Props> = ({
             Live volunteer telemetry across regions, districts, constituents, sections, and zones
           </p>
         </div>
-        <div className="flex items-center gap-3 text-xs text-emerald-100">
+        <div className="flex flex-wrap items-center gap-3 text-xs text-emerald-100">
           <span className="inline-flex items-center gap-1.5">
             <Radio className="w-3.5 h-3.5 text-emerald-400" />
             {delegates.filter((d) => d.status === 'on_field').length} On Field
           </span>
           <span aria-hidden="true">·</span>
           <span>{delegates.length} Mapped Delegates</span>
+          {matchLookup && showVerifiedBadges && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="inline-flex items-center gap-1 text-amber-300 font-semibold">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                {verifiedMappedCount} 14th NDC Verified
+              </span>
+            </>
+          )}
+          {matchLookup && matchLookup.pendingOfficialCount > 0 && onOpenDelegatesMerge && (
+            <button
+              type="button"
+              onClick={onOpenDelegatesMerge}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-900/90 border border-emerald-600 text-amber-300 font-semibold hover:bg-emerald-800 transition-colors"
+            >
+              <GitMerge className="w-3 h-3" />
+              {matchLookup.pendingOfficialCount.toLocaleString()} Pending Merge
+            </button>
+          )}
         </div>
       </div>
 
@@ -254,11 +300,17 @@ export const VictoryMapView: React.FC<Props> = ({
             onChange={(e) => setCheckInDelegateId(e.target.value)}
             className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
           >
-            {delegates.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.fullName} — {d.position}
-              </option>
-            ))}
+            {delegates.map((d) => {
+              const match = showVerifiedBadges
+                ? matchLookup?.getOfficialMatchForDelegate(d)
+                : undefined;
+              return (
+                <option key={d.id} value={d.id}>
+                  {d.fullName} — {d.position}
+                  {match ? ` · 14th NDC p.${match.page}` : ''}
+                </option>
+              );
+            })}
           </select>
         </div>
 
@@ -335,11 +387,27 @@ export const VictoryMapView: React.FC<Props> = ({
                         setSelectedMarker(null);
                       }}
                     >
-                      <div className="p-1 max-w-[230px] text-slate-900 space-y-1.5">
+                      <div className="p-1 max-w-[240px] text-slate-900 space-y-1.5">
                         <div className="font-bold text-sm">{activeSelectedDelegate.fullName}</div>
                         <div className="text-xs text-emerald-800 font-medium">
                           {activeSelectedDelegate.position} · {activeSelectedDelegate.sex}
                         </div>
+                        {activeSelectedOfficialMatch && showVerifiedBadges && (
+                          <div className="text-[11px] font-semibold text-emerald-700 flex items-center justify-between gap-2 bg-emerald-50 border border-emerald-200 rounded px-2 py-1">
+                            <span className="truncate">
+                              14th NDC · {activeSelectedOfficialMatch.category}
+                            </span>
+                            <a
+                              href={`${DELEGATE_DOCUMENT_URL}#page=${activeSelectedOfficialMatch.page}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-0.5 text-emerald-900 hover:underline shrink-0 font-mono"
+                            >
+                              p.{activeSelectedOfficialMatch.page}
+                              <ExternalLink className="w-2.5 h-2.5" />
+                            </a>
+                          </div>
+                        )}
                         <div className="text-[11px] text-slate-600">
                           {activeSelectedDelegate.territoryPath}
                         </div>
@@ -379,34 +447,44 @@ export const VictoryMapView: React.FC<Props> = ({
               </div>
 
               <div className="relative z-10 grid grid-cols-1 sm:grid-cols-2 gap-3 my-auto py-4 overflow-y-auto">
-                {delegates.map((d) => (
-                  <button
-                    key={d.id}
-                    type="button"
-                    onClick={() => setSelectedDelegate(d)}
-                    className={`text-left p-3.5 rounded-xl border transition-colors ${
-                      activeSelectedDelegate?.id === d.id
-                        ? 'bg-emerald-800/90 border-amber-400'
-                        : 'bg-[#06381c]/90 border-emerald-700/60 hover:border-emerald-500'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-sm text-white truncate">
-                        {d.fullName}
-                      </span>
-                      <Navigation className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                    </div>
-                    <div className="text-xs text-emerald-200/80 mt-0.5 truncate">
-                      {d.position} · {d.status.replace('_', ' ')}
-                    </div>
-                    <div className="text-[11px] text-emerald-300/75 mt-1 truncate">
-                      {d.territoryPath}
-                    </div>
-                    <div className="font-mono text-[11px] text-amber-200 mt-1.5 tabular-nums">
-                      LAT {d.lat.toFixed(5)} · LNG {d.lng.toFixed(5)}
-                    </div>
-                  </button>
-                ))}
+                {delegates.map((d) => {
+                  const match = showVerifiedBadges
+                    ? matchLookup?.getOfficialMatchForDelegate(d)
+                    : undefined;
+                  return (
+                    <button
+                      key={d.id}
+                      type="button"
+                      onClick={() => setSelectedDelegate(d)}
+                      className={`text-left p-3.5 rounded-xl border transition-colors ${
+                        activeSelectedDelegate?.id === d.id
+                          ? 'bg-emerald-800/90 border-amber-400'
+                          : 'bg-[#06381c]/90 border-emerald-700/60 hover:border-emerald-500'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-sm text-white truncate">
+                          {d.fullName}
+                        </span>
+                        <Navigation className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                      </div>
+                      <div className="text-xs text-emerald-200/80 mt-0.5 truncate">
+                        {d.position} · {d.status.replace('_', ' ')}
+                      </div>
+                      {match && (
+                        <div className="text-[11px] font-semibold text-amber-300 mt-1 truncate">
+                          14th NDC · {match.category} (p.{match.page})
+                        </div>
+                      )}
+                      <div className="text-[11px] text-emerald-300/75 mt-1 truncate">
+                        {d.territoryPath}
+                      </div>
+                      <div className="font-mono text-[11px] text-amber-200 mt-1.5 tabular-nums">
+                        LAT {d.lat.toFixed(5)} · LNG {d.lng.toFixed(5)}
+                      </div>
+                    </button>
+                  );
+                })}
                 {delegates.length === 0 && (
                   <div className="col-span-full text-center text-sm text-emerald-200/75 py-12">
                     No delegates mapped in this territory filter.
@@ -433,29 +511,42 @@ export const VictoryMapView: React.FC<Props> = ({
           </div>
 
           <div className="flex-1 overflow-y-auto divide-y divide-slate-100 pr-1">
-            {checkIns.map((c) => (
-              <button
-                key={c.id}
-                type="button"
-                onClick={() => setFocusCoords({ lat: c.lat, lng: c.lng })}
-                className="w-full text-left py-3 space-y-1 hover:bg-emerald-50/70 rounded-lg px-2 -mx-2 transition-colors"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
-                    <UserCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                    {c.delegateName}
-                  </span>
-                  <span className="text-[11px] text-slate-500 font-mono tabular-nums">
-                    {formatTimestamp(c.createdAt)}
-                  </span>
-                </div>
-                <p className="text-xs text-slate-600">{c.activityNote || 'GPS check-in logged'}</p>
-                <div className="text-[11px] text-slate-500 truncate">{c.territoryPath}</div>
-                <div className="font-mono text-[11px] text-emerald-800 tabular-nums">
-                  {c.lat.toFixed(5)}, {c.lng.toFixed(5)} · ±{c.accuracyMeters}m
-                </div>
-              </button>
-            ))}
+            {checkIns.map((c) => {
+              const match = showVerifiedBadges
+                ? matchLookup?.getOfficialMatchForDelegate({
+                    id: c.delegateId,
+                    fullName: c.delegateName,
+                  })
+                : undefined;
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => setFocusCoords({ lat: c.lat, lng: c.lng })}
+                  className="w-full text-left py-3 space-y-1 hover:bg-emerald-50/70 rounded-lg px-2 -mx-2 transition-colors"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold text-slate-900 flex items-center gap-1.5 min-w-0">
+                      <UserCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                      <span className="truncate">{c.delegateName}</span>
+                    </span>
+                    <span className="text-[11px] text-slate-500 font-mono tabular-nums shrink-0">
+                      {formatTimestamp(c.createdAt)}
+                    </span>
+                  </div>
+                  {match && (
+                    <div className="text-[11px] font-semibold text-emerald-700">
+                      14th NDC · {match.category} (p.{match.page})
+                    </div>
+                  )}
+                  <p className="text-xs text-slate-600">{c.activityNote || 'GPS check-in logged'}</p>
+                  <div className="text-[11px] text-slate-500 truncate">{c.territoryPath}</div>
+                  <div className="font-mono text-[11px] text-emerald-800 tabular-nums">
+                    {c.lat.toFixed(5)}, {c.lng.toFixed(5)} · ±{c.accuracyMeters}m
+                  </div>
+                </button>
+              );
+            })}
             {checkIns.length === 0 && (
               <p className="text-xs text-slate-500 py-8 text-center">
                 No GPS check-ins logged yet. Use the live check-in bar above to broadcast your field location.

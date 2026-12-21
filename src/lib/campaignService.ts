@@ -9,17 +9,27 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import {
+  buildRosterMatchMap,
+  inferDelegateSex,
+  normalizeDelegateName,
+  resolveTerritoryForOfficialEntry,
+  type DelegateMergeSettings,
+  type OfficialDelegateEntry,
+} from '../data/slpp14thDelegates';
+import {
   CAMPAIGN_SETTINGS_DOC_ID,
   FIELD_LIMITS,
   type AuditCategory,
   type CampaignSettings,
   type CurrencyCode,
+  type DelegateRecord,
   type DelegateSex,
   type DelegateStatus,
   type DonationStatus,
   type DonorCategory,
   type PaymentMethod,
   type TerritoryLevel,
+  type TerritoryUnit,
   type UserRole,
   type UserStatus,
 } from '../types/campaign';
@@ -164,6 +174,124 @@ export async function removeDelegate(id: string): Promise<void> {
     await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `delegates/${id}`);
+  }
+}
+
+export async function batchMergeOfficialDelegates(params: {
+  entries: OfficialDelegateEntry[];
+  territories: TerritoryUnit[];
+  existingDelegates: DelegateRecord[];
+  mergeSettings: DelegateMergeSettings;
+  ownerId: string;
+  viewerIds: string[];
+  defaultPictureUrl: string;
+}): Promise<{
+  mergedCount: number;
+  skippedCount: number;
+  mergedIds: string[];
+  contacts: Record<string, { telephone: string; address: string }>;
+}> {
+  const capped = params.entries.slice(0, Math.min(25, Math.max(1, params.mergeSettings.batchMergeSize)));
+  const rosterIds = new Set(params.existingDelegates.map((d) => d.id));
+  const rosterMatchMap = buildRosterMatchMap(
+    params.existingDelegates,
+    params.mergeSettings.stripHonorifics
+  );
+  const safePicture =
+    params.defaultPictureUrl.length > FIELD_LIMITS.PICTURE_MAX
+      ? '/src/assets/images/delegate_portrait_1_1795948656857.jpg'
+      : params.defaultPictureUrl;
+  const viewerList = Array.from(new Set([params.ownerId, ...params.viewerIds])).slice(0, 10);
+
+  const batch = writeBatch(db);
+  const mergedIds: string[] = [];
+  const contacts: Record<string, { telephone: string; address: string }> = {};
+  const seenKeys = new Set<string>();
+  let skippedCount = 0;
+
+  for (const entry of capped) {
+    const normKey = normalizeDelegateName(entry.fullName, params.mergeSettings.stripHonorifics);
+    if (
+      rosterIds.has(entry.id) ||
+      (normKey && rosterMatchMap[normKey]) ||
+      (normKey && seenKeys.has(normKey))
+    ) {
+      skippedCount += 1;
+      continue;
+    }
+
+    const resolved = resolveTerritoryForOfficialEntry(entry, params.territories);
+    if (!resolved) {
+      continue;
+    }
+
+    if (normKey) seenKeys.add(normKey);
+
+    const safeName = entry.fullName.trim().slice(0, FIELD_LIMITS.NAME_MAX);
+    const rawPos = params.mergeSettings.preferDocumentPosition
+      ? entry.position.trim()
+      : entry.category;
+    const safePosition = (rawPos.length >= 2 ? rawPos : 'Official Delegate').slice(
+      0,
+      FIELD_LIMITS.POSITION_MAX
+    );
+    const telephone = 'Pending (+232)';
+    const address = `${entry.district} — 14th NDC p.${entry.page}`.slice(
+      0,
+      FIELD_LIMITS.ADDRESS_MAX
+    );
+
+    const delegateRef = doc(db, 'delegates', entry.id);
+    const contactRef = doc(db, 'delegates', entry.id, 'private', 'contact');
+
+    batch.set(delegateRef, {
+      id: entry.id,
+      campaignId: 'ak28',
+      fullName: safeName,
+      position: safePosition,
+      sex: inferDelegateSex(entry.position, entry.fullName),
+      pictureUrl: safePicture,
+      regionId: resolved.regionId,
+      districtId: resolved.districtId,
+      constituentId: resolved.constituentId,
+      sectionId: resolved.sectionId,
+      zoneId: resolved.zoneId,
+      territoryPath: resolved.territoryPath.slice(0, 300),
+      lat: resolved.lat,
+      lng: resolved.lng,
+      status: params.mergeSettings.defaultMergeStatus,
+      ownerId: params.ownerId,
+      viewerIds: viewerList,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    batch.set(contactRef, {
+      delegateId: entry.id,
+      ownerId: params.ownerId,
+      telephone,
+      address: address.length >= 3 ? address : 'Sierra Leone',
+      updatedAt: serverTimestamp(),
+    });
+
+    mergedIds.push(entry.id);
+    contacts[entry.id] = { telephone, address };
+  }
+
+  if (mergedIds.length === 0) {
+    return { mergedCount: 0, skippedCount, mergedIds: [], contacts: {} };
+  }
+
+  try {
+    await batch.commit();
+    return {
+      mergedCount: mergedIds.length,
+      skippedCount,
+      mergedIds,
+      contacts,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'delegates_batch_merge');
   }
 }
 

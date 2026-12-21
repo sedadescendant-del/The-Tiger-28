@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   CheckCircle2,
   AlertTriangle,
@@ -8,11 +8,14 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
+import { resolveTerritoryForOfficialEntry } from '../data/slpp14thDelegates';
 import { createDonation, updateDonationStatus } from '../lib/campaignService';
+import type { OfficialMatchLookup } from '../lib/delegateInsights';
 import { formatTimestamp } from '../lib/firebase';
 import type {
   CampaignSettings,
   CurrencyCode,
+  DelegateRecord,
   DonationRecord,
   DonationStatus,
   DonorCategory,
@@ -23,12 +26,15 @@ import type {
 
 interface Props {
   donations: DonationRecord[];
+  delegates?: DelegateRecord[];
   territories: TerritoryUnit[];
   settings: CampaignSettings;
   currentUserUid: string;
   currentUserName: string;
   currentUserRole: UserRole;
   viewerIds: string[];
+  matchLookup?: OfficialMatchLookup;
+  showVerifiedBadges?: boolean;
   requireBiometricCheck: (actionLabel: string, onVerified: () => Promise<void>) => void;
   onAudit: (action: string, summary: string) => Promise<void>;
   onExportPdf: () => void;
@@ -37,12 +43,15 @@ interface Props {
 
 export const DonationsTracker: React.FC<Props> = ({
   donations,
+  delegates = [],
   territories,
   settings,
   currentUserUid,
   currentUserName,
   currentUserRole,
   viewerIds,
+  matchLookup,
+  showVerifiedBadges = true,
   requireBiometricCheck,
   onAudit,
   onExportPdf,
@@ -50,6 +59,7 @@ export const DonationsTracker: React.FC<Props> = ({
 }) => {
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [modalOpen, setModalOpen] = useState(false);
+  const [selectedDelegateId, setSelectedDelegateId] = useState('');
 
   const [donorName, setDonorName] = useState('');
   const [donorCategory, setDonorCategory] = useState<DonorCategory>('Individual');
@@ -73,11 +83,33 @@ export const DonationsTracker: React.FC<Props> = ({
     .reduce((s, d) => s + d.amount, 0);
   const flaggedCount = donations.filter((d) => d.status === 'flagged').length;
 
+  const delegateMatchedDonations = useMemo(() => {
+    if (!matchLookup) return { count: 0, total: 0 };
+    let count = 0;
+    let total = 0;
+    for (const d of donations) {
+      if (
+        matchLookup.getOfficialMatchForName(d.donorName) ||
+        matchLookup.getRosterMatchForName(d.donorName)
+      ) {
+        count += 1;
+        total += d.amount;
+      }
+    }
+    return { count, total };
+  }, [donations, matchLookup]);
+
+  const modalOfficialMatch = useMemo(() => {
+    if (!modalOpen || !matchLookup || donorName.trim().length < 3) return undefined;
+    return matchLookup.getOfficialMatchForName(donorName);
+  }, [modalOpen, matchLookup, donorName]);
+
   const visibleDonations = donations.filter(
     (d) => !statusFilter || d.status === statusFilter
   );
 
   const openLogModal = () => {
+    setSelectedDelegateId('');
     setDonorName('');
     setDonorCategory('Individual');
     setAmount('');
@@ -88,6 +120,21 @@ export const DonationsTracker: React.FC<Props> = ({
     setNotes('');
     setError('');
     setModalOpen(true);
+  };
+
+  const handleLinkDelegateChange = (delegateId: string) => {
+    setSelectedDelegateId(delegateId);
+    const del = delegates.find((d) => d.id === delegateId);
+    if (!del) return;
+    setDonorName(del.fullName);
+    setRegionId(del.regionId);
+    setDistrictId(del.districtId);
+    const match = matchLookup?.getOfficialMatchForDelegate(del);
+    if (match) {
+      setNotes(`Delegate contribution (${match.category}, 14th NDC p.${match.page})`);
+    } else if (!notes.trim()) {
+      setNotes(`Delegate contribution (${del.position})`);
+    }
   };
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -191,7 +238,7 @@ export const DonationsTracker: React.FC<Props> = ({
       </div>
 
       {/* Financial Summary Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white text-slate-900 rounded-xl border border-emerald-200 p-5">
           <div className="text-xs font-medium text-slate-500">Verified Campaign Funds</div>
           <div className="font-mono text-2xl font-bold text-emerald-900 tabular-nums mt-1">
@@ -202,6 +249,16 @@ export const DonationsTracker: React.FC<Props> = ({
           <div className="text-xs font-medium text-slate-500">Pending Verification</div>
           <div className="font-mono text-2xl font-bold text-amber-700 tabular-nums mt-1">
             {settings.defaultCurrency} {pendingTotal.toLocaleString()}
+          </div>
+        </div>
+        <div className="bg-white text-slate-900 rounded-xl border border-emerald-200 p-5">
+          <div className="text-xs font-medium text-slate-500">Delegate / 14th NDC Pledges</div>
+          <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1">
+            {settings.defaultCurrency} {delegateMatchedDonations.total.toLocaleString()}
+          </div>
+          <div className="text-[11px] text-slate-500 mt-1">
+            {delegateMatchedDonations.count} linked contribution
+            {delegateMatchedDonations.count === 1 ? '' : 's'}
           </div>
         </div>
         <div className="bg-white text-slate-900 rounded-xl border border-emerald-200 p-5">
@@ -254,7 +311,14 @@ export const DonationsTracker: React.FC<Props> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs">
-              {visibleDonations.map((d) => (
+              {visibleDonations.map((d) => {
+                const officialMatch = showVerifiedBadges
+                  ? matchLookup?.getOfficialMatchForName(d.donorName)
+                  : undefined;
+                const rosterMatch = !officialMatch
+                  ? matchLookup?.getRosterMatchForName(d.donorName)
+                  : undefined;
+                return (
                 <tr key={d.id} className="hover:bg-emerald-50/40 transition-colors">
                   <td className="py-3 px-4 font-mono font-semibold text-slate-900 whitespace-nowrap">
                     {d.receiptRef}
@@ -262,6 +326,17 @@ export const DonationsTracker: React.FC<Props> = ({
                   <td className="py-3 px-4">
                     <div className="font-semibold text-slate-900">{d.donorName}</div>
                     <div className="text-slate-500">{d.donorCategory}</div>
+                    {officialMatch && (
+                      <div className="text-[11px] font-semibold text-emerald-700 mt-0.5 inline-flex items-center gap-1">
+                        <CheckCircle2 className="w-3 h-3 shrink-0" />
+                        14th NDC · {officialMatch.category} (p.{officialMatch.page})
+                      </div>
+                    )}
+                    {rosterMatch && (
+                      <div className="text-[11px] font-semibold text-emerald-700 mt-0.5">
+                        Delegate · {rosterMatch.position}
+                      </div>
+                    )}
                   </td>
                   <td className="py-3 px-4 text-slate-600 max-w-[220px] truncate">
                     {d.territoryPath}
@@ -317,7 +392,8 @@ export const DonationsTracker: React.FC<Props> = ({
                     </td>
                   )}
                 </tr>
-              ))}
+                );
+              })}
               {visibleDonations.length === 0 && (
                 <tr>
                   <td
@@ -352,6 +428,63 @@ export const DonationsTracker: React.FC<Props> = ({
               {error && (
                 <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800">
                   {error}
+                </div>
+              )}
+
+              {delegates.length > 0 && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Link Registered Delegate (Optional)
+                  </label>
+                  <select
+                    value={selectedDelegateId}
+                    onChange={(e) => handleLinkDelegateChange(e.target.value)}
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-slate-50"
+                  >
+                    <option value="">Select delegate to autofill donor &amp; territory...</option>
+                    {delegates.map((d) => {
+                      const match = matchLookup?.getOfficialMatchForDelegate(d);
+                      return (
+                        <option key={d.id} value={d.id}>
+                          {d.fullName} — {d.position}
+                          {match ? ` (14th NDC p.${match.page})` : ''}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+              )}
+
+              {modalOfficialMatch && (
+                <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 text-emerald-900 min-w-0">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <span className="truncate">
+                      14th NDC Match: <strong>{modalOfficialMatch.position}</strong> (
+                      {modalOfficialMatch.district}, p.{modalOfficialMatch.page})
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const resolved = resolveTerritoryForOfficialEntry(
+                        modalOfficialMatch,
+                        territories
+                      );
+                      if (resolved) {
+                        setRegionId(resolved.regionId);
+                        setDistrictId(resolved.districtId);
+                      }
+                      if (!notes.trim()) {
+                        setNotes(
+                          `14th NDC verified (${modalOfficialMatch.category}, p.${modalOfficialMatch.page})`
+                        );
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded-md bg-emerald-800 text-white font-semibold hover:bg-emerald-900 shrink-0"
+                  >
+                    Apply Territory
+                  </button>
                 </div>
               )}
 

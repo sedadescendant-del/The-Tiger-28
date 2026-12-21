@@ -1,7 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  CheckCircle2,
   FileSpreadsheet,
   FileText,
+  GitMerge,
   Pencil,
   Phone,
   Plus,
@@ -9,8 +11,23 @@ import {
   Trash2,
   Upload,
   User,
+  Users,
   X,
 } from 'lucide-react';
+import { OfficialDelegateMergePanel } from './OfficialDelegateMergePanel';
+import {
+  SLPP_14TH_DELEGATE_LIST,
+  inferDelegateSex,
+  normalizeDelegateName,
+  resolveTerritoryForOfficialEntry,
+  type DelegateMergeSettings,
+  type OfficialDelegateEntry,
+} from '../data/slpp14thDelegates';
+import {
+  createOfficialMatchLookup,
+  loadDelegateMergeSettings,
+  saveDelegateMergeSettings,
+} from '../lib/delegateInsights';
 import {
   createOrUpdateDelegate,
   fetchDelegatePrivateContact,
@@ -26,10 +43,15 @@ import type {
 
 interface Props {
   delegates: DelegateRecord[];
+  allDelegates?: DelegateRecord[];
   territories: TerritoryUnit[];
   currentUserUid: string;
   currentUserRole: UserRole;
   viewerIds: string[];
+  mergeSettings?: DelegateMergeSettings;
+  onUpdateMergeSettings?: (next: DelegateMergeSettings) => void;
+  subTab?: 'roster' | 'merge';
+  onChangeSubTab?: (tab: 'roster' | 'merge') => void;
   onAudit: (action: string, summary: string) => Promise<void>;
   onExportPdf: (enriched: DelegateRecord[]) => void;
   onExportExcel: (enriched: DelegateRecord[]) => void;
@@ -43,14 +65,42 @@ const PRESET_PORTRAITS = [
 
 export const DelegatesManager: React.FC<Props> = ({
   delegates,
+  allDelegates,
   territories,
   currentUserUid,
   currentUserRole,
   viewerIds,
+  mergeSettings: controlledMergeSettings,
+  onUpdateMergeSettings: controlledUpdateMergeSettings,
+  subTab: controlledSubTab,
+  onChangeSubTab: controlledChangeSubTab,
   onAudit,
   onExportPdf,
   onExportExcel,
 }) => {
+  const [localSubTab, setLocalSubTab] = useState<'roster' | 'merge'>('roster');
+  const [localMergeSettings, setLocalMergeSettings] = useState<DelegateMergeSettings>(
+    loadDelegateMergeSettings
+  );
+  const activeSubTab = controlledSubTab ?? localSubTab;
+  const setActiveSubTab = (tab: 'roster' | 'merge') => {
+    if (controlledChangeSubTab) {
+      controlledChangeSubTab(tab);
+    } else {
+      setLocalSubTab(tab);
+    }
+  };
+  const mergeSettings = controlledMergeSettings ?? localMergeSettings;
+  const handleUpdateMergeSettings = (next: DelegateMergeSettings) => {
+    if (controlledUpdateMergeSettings) {
+      controlledUpdateMergeSettings(next);
+    } else {
+      setLocalMergeSettings(next);
+      saveDelegateMergeSettings(next);
+    }
+  };
+  const rosterForGlobalMatch = allDelegates ?? delegates;
+
   const [search, setSearch] = useState('');
   const [sexFilter, setSexFilter] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('');
@@ -156,6 +206,88 @@ export const DelegatesManager: React.FC<Props> = ({
     setZoneId(defZone);
     setFormError('');
     setModalOpen(true);
+  };
+
+  const matchLookup = useMemo(
+    () => createOfficialMatchLookup(rosterForGlobalMatch, mergeSettings),
+    [rosterForGlobalMatch, mergeSettings]
+  );
+
+  const getOfficialMatch = (d: DelegateRecord): OfficialDelegateEntry | undefined =>
+    matchLookup.getOfficialMatchForDelegate(d);
+
+  const matchedOfficialCount = matchLookup.matchedOfficialCount;
+
+  const modalOfficialMatch = useMemo(() => {
+    if (!modalOpen || editingId || !mergeSettings.autoMatchEnabled) return undefined;
+    if (normalizeDelegateName(fullName, mergeSettings.stripHonorifics).length < 3) return undefined;
+    return matchLookup.getOfficialMatchForName(fullName);
+  }, [modalOpen, editingId, fullName, matchLookup, mergeSettings.autoMatchEnabled, mergeSettings.stripHonorifics]);
+
+  const applyOfficialEntryToForm = (entry: OfficialDelegateEntry) => {
+    if (mergeSettings.preferDocumentPosition) {
+      setPosition(entry.position.slice(0, 80));
+    }
+    setSex(inferDelegateSex(entry.position, entry.fullName));
+    const resolved = resolveTerritoryForOfficialEntry(entry, territories);
+    if (resolved) {
+      setRegionId(resolved.regionId);
+      setDistrictId(resolved.districtId);
+      setConstituentId(resolved.constituentId);
+      setSectionId(resolved.sectionId);
+      setZoneId(resolved.zoneId);
+    }
+    if (!telephone.trim()) {
+      setTelephone('Pending (+232)');
+    }
+    if (!address.trim()) {
+      setAddress(`${entry.district} — 14th NDC p.${entry.page}`);
+    }
+  };
+
+  const openPrefilledModal = (entry: OfficialDelegateEntry) => {
+    const resolved = resolveTerritoryForOfficialEntry(entry, territories);
+    const defReg = resolved?.regionId || regions[0]?.id || '';
+    const defDist =
+      resolved?.districtId ||
+      territories.find((t) => t.level === 'district' && t.regionId === defReg)?.id ||
+      '';
+    const defCon =
+      resolved?.constituentId ||
+      territories.find((t) => t.level === 'constituent' && t.districtId === defDist)?.id ||
+      '';
+    const defSec =
+      resolved?.sectionId ||
+      territories.find((t) => t.level === 'section' && t.constituentId === defCon)?.id ||
+      '';
+    const defZone =
+      resolved?.zoneId ||
+      territories.find((t) => t.level === 'zone' && t.sectionId === defSec)?.id ||
+      '';
+
+    setEditingId(null);
+    setFullName(entry.fullName);
+    setPosition(
+      (mergeSettings.preferDocumentPosition ? entry.position : entry.category).slice(0, 80)
+    );
+    setSex(inferDelegateSex(entry.position, entry.fullName));
+    setPictureUrl(PRESET_PORTRAITS[0]);
+    setTelephone('Pending (+232)');
+    setAddress(`${entry.district} — 14th NDC p.${entry.page}`);
+    setStatus(mergeSettings.defaultMergeStatus);
+    setRegionId(defReg);
+    setDistrictId(defDist);
+    setConstituentId(defCon);
+    setSectionId(defSec);
+    setZoneId(defZone);
+    setFormError('');
+    setModalOpen(true);
+  };
+
+  const handleMergeComplete = (
+    contacts: Record<string, { telephone: string; address: string }>
+  ) => {
+    setContactCache((prev) => ({ ...prev, ...contacts }));
   };
 
   const openEditModal = (d: DelegateRecord) => {
@@ -302,135 +434,206 @@ export const DelegatesManager: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Search & Filters */}
-      <div className="bg-white text-slate-900 rounded-xl border border-emerald-200 p-4 flex flex-wrap items-center gap-3">
-        <div className="relative flex-1 min-w-[220px]">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search full name, position, phone, or zone..."
-            className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
-          />
-        </div>
-
-        <select
-          value={sexFilter}
-          onChange={(e) => setSexFilter(e.target.value)}
-          className="px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
+      {/* Sub-Tabs */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-emerald-800/80 pb-3">
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('roster')}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+            activeSubTab === 'roster'
+              ? 'bg-amber-400 text-[#052E16]'
+              : 'bg-emerald-900/60 text-emerald-100 hover:bg-emerald-800/80'
+          }`}
         >
-          <option value="">All Sexes</option>
-          <option value="Female">Female</option>
-          <option value="Male">Male</option>
-          <option value="Other">Other</option>
-        </select>
+          <Users className="w-3.5 h-3.5" />
+          Active Roster
+          <span className="font-mono tabular-nums opacity-80">({delegates.length})</span>
+        </button>
 
-        <select
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
-          className="px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('merge')}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+            activeSubTab === 'merge'
+              ? 'bg-amber-400 text-[#052E16]'
+              : 'bg-emerald-900/60 text-emerald-100 hover:bg-emerald-800/80'
+          }`}
         >
-          <option value="">All Statuses</option>
-          <option value="on_field">On Field</option>
-          <option value="active">Active</option>
-          <option value="inactive">Inactive</option>
-        </select>
+          <GitMerge className="w-3.5 h-3.5" />
+          14th Delegate List (Merge)
+          <span className="font-mono tabular-nums opacity-80">
+            ({matchedOfficialCount}/{SLPP_14TH_DELEGATE_LIST.length})
+          </span>
+        </button>
       </div>
 
-      {/* Delegate Directory Grid / Table */}
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-        {filtered.map((d) => (
-          <div
-            key={d.id}
-            className="bg-white text-slate-900 rounded-xl border border-emerald-200 p-5 flex flex-col justify-between gap-4"
-          >
-            <div className="flex items-start gap-4">
-              <div className="w-16 h-16 rounded-xl overflow-hidden bg-emerald-950 border border-emerald-200 shrink-0 flex items-center justify-center">
-                {!brokenImages[d.id] && d.pictureUrl ? (
-                  <img
-                    src={d.pictureUrl}
-                    alt={`${d.fullName} portrait`}
-                    referrerPolicy="no-referrer"
-                    onError={() => setBrokenImages((prev) => ({ ...prev, [d.id]: true }))}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <User className="w-7 h-7 text-emerald-200" />
-                )}
-              </div>
+      {activeSubTab === 'merge' ? (
+        <OfficialDelegateMergePanel
+          delegates={rosterForGlobalMatch}
+          territories={territories}
+          currentUserUid={currentUserUid}
+          viewerIds={viewerIds}
+          defaultPictureUrl={PRESET_PORTRAITS[0]}
+          mergeSettings={mergeSettings}
+          onUpdateMergeSettings={handleUpdateMergeSettings}
+          onPrefillDelegate={openPrefilledModal}
+          onMergeComplete={handleMergeComplete}
+          onAudit={onAudit}
+        />
+      ) : (
+        <>
+          {/* Search & Filters */}
+          <div className="bg-white text-slate-900 rounded-xl border border-emerald-200 p-4 flex flex-wrap items-center gap-3">
+            <div className="relative flex-1 min-w-[220px]">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search full name, position, phone, or zone..."
+                className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
+              />
+            </div>
 
-              <div className="min-w-0 flex-1">
-                <h3 className="font-display font-bold text-base text-slate-900 truncate">
-                  {d.fullName}
-                </h3>
-                <p className="text-xs font-medium text-emerald-800 truncate">{d.position}</p>
-                <div className="text-xs text-slate-500 mt-1 flex items-center gap-1.5">
-                  <span>{d.sex}</span>
-                  <span aria-hidden="true">·</span>
-                  <span className="capitalize">{d.status.replace('_', ' ')}</span>
+            <select
+              value={sexFilter}
+              onChange={(e) => setSexFilter(e.target.value)}
+              className="px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
+            >
+              <option value="">All Sexes</option>
+              <option value="Female">Female</option>
+              <option value="Male">Male</option>
+              <option value="Other">Other</option>
+            </select>
+
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
+            >
+              <option value="">All Statuses</option>
+              <option value="on_field">On Field</option>
+              <option value="active">Active</option>
+              <option value="inactive">Inactive</option>
+            </select>
+          </div>
+
+          {/* Delegate Directory Grid / Table */}
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {filtered.map((d) => {
+              const officialMatch = getOfficialMatch(d);
+              return (
+                <div
+                  key={d.id}
+                  className="bg-white text-slate-900 rounded-xl border border-emerald-200 p-5 flex flex-col justify-between gap-4"
+                >
+                  <div className="flex items-start gap-4">
+                    <div className="w-16 h-16 rounded-xl overflow-hidden bg-emerald-950 border border-emerald-200 shrink-0 flex items-center justify-center">
+                      {!brokenImages[d.id] && d.pictureUrl ? (
+                        <img
+                          src={d.pictureUrl}
+                          alt={`${d.fullName} portrait`}
+                          referrerPolicy="no-referrer"
+                          onError={() => setBrokenImages((prev) => ({ ...prev, [d.id]: true }))}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <User className="w-7 h-7 text-emerald-200" />
+                      )}
+                    </div>
+
+                    <div className="min-w-0 flex-1">
+                      <h3 className="font-display font-bold text-base text-slate-900 truncate">
+                        {d.fullName}
+                      </h3>
+                      <p className="text-xs font-medium text-emerald-800 truncate">{d.position}</p>
+                      <div className="text-xs text-slate-500 mt-1 flex items-center gap-1.5">
+                        <span>{d.sex}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="capitalize">{d.status.replace('_', ' ')}</span>
+                      </div>
+                      {officialMatch && mergeSettings.showVerifiedBadges && (
+                        <div className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">
+                            14th NDC · {officialMatch.category} (p.{officialMatch.page})
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5 text-xs text-slate-700 pt-3 border-t border-slate-100">
+                    <div className="flex items-center gap-2 font-mono tabular-nums">
+                      <Phone className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                      <span>{d.telephone}</span>
+                    </div>
+                    <p className="text-slate-600 line-clamp-1">{d.address}</p>
+                    <p className="text-[11px] text-slate-500 leading-snug">{d.territoryPath}</p>
+                  </div>
+
+                  <div className="flex items-center justify-between pt-3 border-t border-slate-100 text-xs">
+                    <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                      {d.lat.toFixed(4)}, {d.lng.toFixed(4)}
+                    </span>
+
+                    <div className="flex items-center gap-1.5">
+                      {(currentUserRole === 'super_admin' ||
+                        currentUserRole === 'coordinator' ||
+                        d.ownerId === currentUserUid) && (
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(d)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-slate-100 text-slate-700 hover:bg-emerald-50 hover:text-emerald-900 font-medium transition-colors"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          Edit
+                        </button>
+                      )}
+                      {currentUserRole === 'super_admin' && (
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(d)}
+                          aria-label={`Remove ${d.fullName}`}
+                          className="p-1.5 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+
+            {filtered.length === 0 && (
+              <div className="col-span-full bg-white text-slate-900 rounded-xl border border-emerald-200 p-10 text-center space-y-3">
+                <p className="text-sm font-medium text-slate-700">
+                  No delegates match your current search or territory filter.
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={openCreateModal}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-800 text-white text-xs font-semibold hover:bg-emerald-900 transition-colors"
+                  >
+                    <Plus className="w-4 h-4" />
+                    Register First Delegate
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveSubTab('merge')}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-amber-400 text-[#052E16] text-xs font-bold hover:bg-amber-300 transition-colors"
+                  >
+                    <GitMerge className="w-4 h-4" />
+                    Merge from 14th List
+                  </button>
                 </div>
               </div>
-            </div>
-
-            <div className="space-y-1.5 text-xs text-slate-700 pt-3 border-t border-slate-100">
-              <div className="flex items-center gap-2 font-mono tabular-nums">
-                <Phone className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                <span>{d.telephone}</span>
-              </div>
-              <p className="text-slate-600 line-clamp-1">{d.address}</p>
-              <p className="text-[11px] text-slate-500 leading-snug">{d.territoryPath}</p>
-            </div>
-
-            <div className="flex items-center justify-between pt-3 border-t border-slate-100 text-xs">
-              <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-                {d.lat.toFixed(4)}, {d.lng.toFixed(4)}
-              </span>
-
-              <div className="flex items-center gap-1.5">
-                {(currentUserRole === 'super_admin' ||
-                  currentUserRole === 'coordinator' ||
-                  d.ownerId === currentUserUid) && (
-                  <button
-                    type="button"
-                    onClick={() => openEditModal(d)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-slate-100 text-slate-700 hover:bg-emerald-50 hover:text-emerald-900 font-medium transition-colors"
-                  >
-                    <Pencil className="w-3.5 h-3.5" />
-                    Edit
-                  </button>
-                )}
-                {currentUserRole === 'super_admin' && (
-                  <button
-                    type="button"
-                    onClick={() => handleDelete(d)}
-                    aria-label={`Remove ${d.fullName}`}
-                    className="p-1.5 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-            </div>
+            )}
           </div>
-        ))}
-
-        {filtered.length === 0 && (
-          <div className="col-span-full bg-white text-slate-900 rounded-xl border border-emerald-200 p-10 text-center space-y-3">
-            <p className="text-sm font-medium text-slate-700">
-              No delegates match your current search or territory filter.
-            </p>
-            <button
-              type="button"
-              onClick={openCreateModal}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-800 text-white text-xs font-semibold hover:bg-emerald-900 transition-colors"
-            >
-              <Plus className="w-4 h-4" />
-              Register First Delegate
-            </button>
-          </div>
-        )}
-      </div>
+        </>
+      )}
 
       {/* Create / Edit Modal */}
       {modalOpen && (
@@ -453,6 +656,26 @@ export const DelegatesManager: React.FC<Props> = ({
               {formError && (
                 <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800">
                   {formError}
+                </div>
+              )}
+
+              {modalOfficialMatch && (
+                <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 text-emerald-900 min-w-0">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <span className="truncate">
+                      Found on 14th NDC List:{' '}
+                      <strong>{modalOfficialMatch.position}</strong> ({modalOfficialMatch.district}, p.
+                      {modalOfficialMatch.page})
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => applyOfficialEntryToForm(modalOfficialMatch)}
+                    className="px-2.5 py-1 rounded-md bg-emerald-800 text-white font-semibold hover:bg-emerald-900 shrink-0"
+                  >
+                    Apply Details
+                  </button>
                 </div>
               )}
 
