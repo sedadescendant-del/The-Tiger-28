@@ -1,0 +1,468 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Global Hardened Primitives
+    // ---------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function isCoordinator() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['super_admin', 'coordinator']
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active';
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isFirstAdminClaim() {
+      return isSignedIn()
+        && !exists(/databases/$(database)/documents/bootstrap/admin)
+        && existsAfter(/databases/$(database)/documents/bootstrap/admin)
+        && getAfter(/databases/$(database)/documents/bootstrap/admin).data.ownerUid == request.auth.uid;
+    }
+
+    function isValidViewerList(listVal) {
+      return listVal is list
+        && listVal.size() >= 1
+        && listVal.size() <= 10
+        && listVal[0] is string
+        && listVal[0].size() <= 128;
+    }
+
+    function isValidUsername(name) {
+      return name is string && name.size() >= 3 && name.size() <= 32 && name.matches('^[a-z0-9._\\-]+$');
+    }
+
+    // ---------------------------------------------------------
+    // Entity Validation Blueprints
+    // ---------------------------------------------------------
+    function isValidBootstrapClaim(data) {
+      return data.keys().hasAll(['ownerUid', 'claimedAt'])
+        && data.keys().hasOnly(['ownerUid', 'claimedAt'])
+        && isValidId(data.ownerUid)
+        && data.claimedAt is timestamp;
+    }
+
+    function isValidUserAccount(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'status', 'biometricEnrolled', 'biometricType', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'username', 'displayName', 'role', 'status', 'biometricEnrolled', 'biometricType', 'biometricCredentialId', 'assignedRegionId', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && (!('username' in data) || isValidUsername(data.username))
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.role in ['super_admin', 'coordinator', 'delegate']
+        && data.status in ['active', 'suspended']
+        && data.biometricEnrolled is bool
+        && data.biometricType in ['webauthn', 'passkey_pin', 'none']
+        && (!('biometricCredentialId' in data) || (data.biometricCredentialId is string && data.biometricCredentialId.size() <= 512))
+        && (!('assignedRegionId' in data) || (data.assignedRegionId is string && data.assignedRegionId.size() <= 128))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data) {
+      return data.keys().hasAll(['uid', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'username', 'email', 'telephone', 'updatedAt'])
+        && isValidId(data.uid)
+        && (!('username' in data) || isValidUsername(data.username))
+        && (!('email' in data) || (data.email is string && data.email.size() >= 3 && data.email.size() <= 200))
+        && (!('telephone' in data) || (data.telephone is string && data.telephone.size() <= 40))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminGrant(data) {
+      return data.keys().hasAll(['uid', 'grantedBy', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'grantedBy', 'createdAt'])
+        && isValidId(data.uid)
+        && data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidTerritoryUnit(data) {
+      return data.keys().hasAll(['id', 'campaignId', 'level', 'name', 'code', 'lat', 'lng', 'targetVolunteers', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'campaignId', 'level', 'name', 'code', 'parentId', 'regionId', 'districtId', 'constituentId', 'sectionId', 'lat', 'lng', 'targetVolunteers', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.campaignId == 'ak28'
+        && data.level in ['region', 'district', 'constituent', 'section', 'zone']
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 40
+        && (!('parentId' in data) || (data.parentId is string && data.parentId.size() <= 128))
+        && (!('regionId' in data) || (data.regionId is string && data.regionId.size() <= 128))
+        && (!('districtId' in data) || (data.districtId is string && data.districtId.size() <= 128))
+        && (!('constituentId' in data) || (data.constituentId is string && data.constituentId.size() <= 128))
+        && (!('sectionId' in data) || (data.sectionId is string && data.sectionId.size() <= 128))
+        && data.lat is number && data.lat >= -90 && data.lat <= 90
+        && data.lng is number && data.lng >= -180 && data.lng <= 180
+        && data.targetVolunteers is number && data.targetVolunteers >= 0
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDelegateProfile(data) {
+      return data.keys().hasAll(['id', 'campaignId', 'fullName', 'position', 'sex', 'pictureUrl', 'regionId', 'districtId', 'constituentId', 'sectionId', 'zoneId', 'territoryPath', 'lat', 'lng', 'status', 'ownerId', 'viewerIds', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'campaignId', 'fullName', 'position', 'sex', 'pictureUrl', 'regionId', 'districtId', 'constituentId', 'sectionId', 'zoneId', 'territoryPath', 'lat', 'lng', 'status', 'ownerId', 'viewerIds', 'lastCheckInAt', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.campaignId == 'ak28'
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120
+        && data.position is string && data.position.size() >= 2 && data.position.size() <= 80
+        && data.sex in ['Male', 'Female', 'Other']
+        && data.pictureUrl is string && data.pictureUrl.size() <= 300000
+        && data.regionId is string && data.regionId.size() >= 1 && data.regionId.size() <= 128
+        && data.districtId is string && data.districtId.size() >= 1 && data.districtId.size() <= 128
+        && data.constituentId is string && data.constituentId.size() >= 1 && data.constituentId.size() <= 128
+        && data.sectionId is string && data.sectionId.size() >= 1 && data.sectionId.size() <= 128
+        && data.zoneId is string && data.zoneId.size() >= 1 && data.zoneId.size() <= 128
+        && data.territoryPath is string && data.territoryPath.size() >= 1 && data.territoryPath.size() <= 300
+        && data.lat is number && data.lat >= -90 && data.lat <= 90
+        && data.lng is number && data.lng >= -180 && data.lng <= 180
+        && data.status in ['active', 'on_field', 'inactive']
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && isValidViewerList(data.viewerIds)
+        && (!('lastCheckInAt' in data) || data.lastCheckInAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDelegateContact(data) {
+      return data.keys().hasAll(['delegateId', 'ownerId', 'telephone', 'address', 'updatedAt'])
+        && data.keys().hasOnly(['delegateId', 'ownerId', 'telephone', 'address', 'updatedAt'])
+        && isValidId(data.delegateId)
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.telephone is string && data.telephone.size() >= 5 && data.telephone.size() <= 40
+        && data.address is string && data.address.size() >= 3 && data.address.size() <= 240
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDonationRecord(data) {
+      return data.keys().hasAll(['id', 'campaignId', 'donorName', 'donorCategory', 'amount', 'currency', 'method', 'receiptRef', 'regionId', 'territoryPath', 'status', 'recordedByUid', 'recordedByName', 'viewerIds', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'campaignId', 'donorName', 'donorCategory', 'amount', 'currency', 'method', 'receiptRef', 'regionId', 'districtId', 'constituentId', 'sectionId', 'zoneId', 'territoryPath', 'status', 'notes', 'recordedByUid', 'recordedByName', 'viewerIds', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.campaignId == 'ak28'
+        && data.donorName is string && data.donorName.size() >= 2 && data.donorName.size() <= 120
+        && data.donorCategory in ['Individual', 'Grassroots Group', 'Diaspora', 'Patron']
+        && data.amount is number && data.amount > 0 && data.amount <= 10000000000
+        && data.currency in ['SLL', 'USD']
+        && data.method in ['Mobile Money', 'Bank Transfer', 'Cash', 'Card']
+        && data.receiptRef is string && data.receiptRef.size() >= 4 && data.receiptRef.size() <= 64
+        && data.regionId is string && data.regionId.size() >= 1 && data.regionId.size() <= 128
+        && (!('districtId' in data) || (data.districtId is string && data.districtId.size() <= 128))
+        && (!('constituentId' in data) || (data.constituentId is string && data.constituentId.size() <= 128))
+        && (!('sectionId' in data) || (data.sectionId is string && data.sectionId.size() <= 128))
+        && (!('zoneId' in data) || (data.zoneId is string && data.zoneId.size() <= 128))
+        && data.territoryPath is string && data.territoryPath.size() >= 1 && data.territoryPath.size() <= 300
+        && data.status in ['pending', 'verified', 'flagged']
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 400))
+        && data.recordedByUid is string && data.recordedByUid.size() >= 1 && data.recordedByUid.size() <= 128
+        && data.recordedByName is string && data.recordedByName.size() >= 1 && data.recordedByName.size() <= 120
+        && isValidViewerList(data.viewerIds)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGpsCheckIn(data) {
+      return data.keys().hasAll(['id', 'delegateId', 'delegateName', 'territoryPath', 'lat', 'lng', 'accuracyMeters', 'ownerId', 'viewerIds', 'createdAt'])
+        && data.keys().hasOnly(['id', 'delegateId', 'delegateName', 'territoryPath', 'lat', 'lng', 'accuracyMeters', 'activityNote', 'ownerId', 'viewerIds', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.delegateId)
+        && data.delegateName is string && data.delegateName.size() >= 1 && data.delegateName.size() <= 120
+        && data.territoryPath is string && data.territoryPath.size() >= 1 && data.territoryPath.size() <= 300
+        && data.lat is number && data.lat >= -90 && data.lat <= 90
+        && data.lng is number && data.lng >= -180 && data.lng <= 180
+        && data.accuracyMeters is number && data.accuracyMeters >= 0 && data.accuracyMeters <= 100000
+        && (!('activityNote' in data) || (data.activityNote is string && data.activityNote.size() <= 240))
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && isValidViewerList(data.viewerIds)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['id', 'actorUid', 'actorName', 'actorRole', 'action', 'category', 'summary', 'viewerIds', 'createdAt'])
+        && data.keys().hasOnly(['id', 'actorUid', 'actorName', 'actorRole', 'action', 'category', 'summary', 'viewerIds', 'createdAt'])
+        && isValidId(data.id)
+        && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
+        && data.actorRole in ['super_admin', 'coordinator', 'delegate']
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 100
+        && data.category in ['auth', 'biometric', 'delegate', 'donation', 'geolocation', 'territory', 'export', 'settings']
+        && data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 300
+        && isValidViewerList(data.viewerIds)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCampaignSettings(data) {
+      return data.keys().hasAll(['campaignName', 'flagBearerName', 'slogan', 'fundraisingGoal', 'defaultCurrency', 'autoExportLogThreshold', 'requireBiometricForSensitive', 'requireBiometricUnlock', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['campaignName', 'flagBearerName', 'slogan', 'fundraisingGoal', 'defaultCurrency', 'autoExportLogThreshold', 'requireBiometricForSensitive', 'requireBiometricUnlock', 'updatedBy', 'updatedAt'])
+        && data.campaignName is string && data.campaignName.size() >= 2 && data.campaignName.size() <= 120
+        && data.flagBearerName is string && data.flagBearerName.size() >= 2 && data.flagBearerName.size() <= 120
+        && data.slogan is string && data.slogan.size() >= 2 && data.slogan.size() <= 160
+        && data.fundraisingGoal is number && data.fundraisingGoal >= 0
+        && data.defaultCurrency in ['SLL', 'USD']
+        && data.autoExportLogThreshold is number && data.autoExportLogThreshold >= 3 && data.autoExportLogThreshold <= 100
+        && data.requireBiometricForSensitive is bool
+        && data.requireBiometricUnlock is bool
+        && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128
+        && data.updatedAt is timestamp;
+    }
+
+    // ---------------------------------------------------------
+    // Collection Match Blocks
+    // ---------------------------------------------------------
+
+    // Connection test probe
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // One-time Super Admin bootstrap claim (locks permanently once created)
+    match /bootstrap/{docId} {
+      allow get: if isValidId(docId) && isSignedIn();
+      allow list: if false;
+      allow create: if isValidId(docId)
+        && docId == 'admin'
+        && isSignedIn()
+        && isValidBootstrapClaim(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().claimedAt == request.time
+        && !exists(/databases/$(database)/documents/bootstrap/admin)
+        && existsAfter(/databases/$(database)/documents/admins/$(request.auth.uid))
+        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'super_admin';
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // Super Admin registry
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isValidAdminGrant(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && (isAdmin() || (isOwner(userId) && incoming().grantedBy == request.auth.uid && isFirstAdminClaim()));
+      allow update: if false;
+      allow delete: if isValidId(userId) && isAdmin() && userId != request.auth.uid;
+    }
+
+    // User accounts (non-PII)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isSignedIn() && (isAdmin() || resource.data.uid == request.auth.uid);
+      allow create: if isValidId(userId) && isSignedIn() && isValidUserAccount(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (isOwner(userId) && incoming().role == 'delegate' && incoming().status == 'active')
+          || (isOwner(userId) && incoming().role == 'super_admin' && incoming().status == 'active' && isFirstAdminClaim())
+        );
+      allow update: if isValidId(userId) && isSignedIn() && isValidUserAccount(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'username', 'biometricEnrolled', 'biometricType', 'biometricCredentialId', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin() && userId != request.auth.uid;
+
+      // Isolated User PII / Account details
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+        allow list: if isAdmin();
+        allow create: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin())
+          && isValidUserPrivateInfo(incoming()) && incoming().uid == userId && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin())
+          && isValidUserPrivateInfo(incoming()) && incoming().uid == existing().uid && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'email', 'telephone', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(docId) && isAdmin();
+      }
+    }
+
+    // 5-Level Territory Hierarchy (Region -> District -> Constituent -> Section -> Zone)
+    match /territories/{territoryId} {
+      allow get: if isValidId(territoryId) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.campaignId == 'ak28';
+      allow create: if isValidId(territoryId) && isAdmin() && isValidTerritoryUnit(incoming())
+        && incoming().id == territoryId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(territoryId) && isAdmin() && isValidTerritoryUnit(incoming())
+        && incoming().id == existing().id
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(territoryId) && isAdmin();
+    }
+
+    // Grassroots Delegates (operational fields)
+    match /delegates/{delegateId} {
+      allow get: if isValidId(delegateId) && isSignedIn() && (
+        isAdmin() || isCoordinator() || existing().ownerId == request.auth.uid || request.auth.uid in existing().viewerIds
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() || resource.data.ownerId == request.auth.uid || request.auth.uid in resource.data.viewerIds
+      );
+      allow create: if isValidId(delegateId) && isSignedIn() && isValidDelegateProfile(incoming())
+        && incoming().id == delegateId
+        && (isAdmin() || incoming().ownerId == request.auth.uid)
+        && exists(/databases/$(database)/documents/territories/$(incoming().regionId))
+        && exists(/databases/$(database)/documents/territories/$(incoming().zoneId))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(delegateId) && isSignedIn() && isValidDelegateProfile(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            (existing().ownerId == request.auth.uid || isCoordinator())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'position', 'sex', 'pictureUrl', 'regionId', 'districtId', 'constituentId', 'sectionId', 'zoneId', 'territoryPath', 'lat', 'lng', 'status', 'lastCheckInAt', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(delegateId) && isAdmin();
+
+      // Isolated Delegate PII (telephone number & address)
+      match /private/{docId} {
+        allow get: if isValidId(delegateId) && isValidId(docId) && isSignedIn() && (
+          isAdmin()
+          || isCoordinator()
+          || get(/databases/$(database)/documents/delegates/$(delegateId)).data.ownerId == request.auth.uid
+        );
+        allow list: if isAdmin();
+        allow create: if isValidId(delegateId) && isValidId(docId) && isSignedIn()
+          && isValidDelegateContact(incoming())
+          && incoming().delegateId == delegateId
+          && (isAdmin() || incoming().ownerId == request.auth.uid)
+          && existsAfter(/databases/$(database)/documents/delegates/$(delegateId))
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(delegateId) && isValidId(docId) && isSignedIn()
+          && isValidDelegateContact(incoming())
+          && incoming().delegateId == existing().delegateId
+          && incoming().ownerId == existing().ownerId
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin()
+            || (
+              (existing().ownerId == request.auth.uid || isCoordinator())
+              && incoming().diff(existing()).affectedKeys().hasOnly(['telephone', 'address', 'updatedAt'])
+            )
+          );
+        allow delete: if isValidId(delegateId) && isValidId(docId) && isAdmin();
+      }
+    }
+
+    // Secure Donation Tracking
+    match /donations/{donationId} {
+      allow get: if isValidId(donationId) && isSignedIn() && (
+        isAdmin() || isCoordinator() || existing().recordedByUid == request.auth.uid || request.auth.uid in existing().viewerIds
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() || resource.data.recordedByUid == request.auth.uid || request.auth.uid in resource.data.viewerIds
+      );
+      allow create: if isValidId(donationId) && isSignedIn() && isValidDonationRecord(incoming())
+        && incoming().id == donationId
+        && incoming().recordedByUid == request.auth.uid
+        && (isAdmin() || incoming().status == 'pending')
+        && exists(/databases/$(database)/documents/territories/$(incoming().regionId))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(donationId) && isSignedIn() && isValidDonationRecord(incoming())
+        && incoming().id == existing().id
+        && incoming().recordedByUid == existing().recordedByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            existing().status == 'pending'
+            && existing().recordedByUid == request.auth.uid
+            && incoming().status == 'pending'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(donationId) && isAdmin();
+    }
+
+    // Real-Time GPS Check-Ins
+    match /gpsCheckins/{checkinId} {
+      allow get: if isValidId(checkinId) && isSignedIn() && (
+        isAdmin() || isCoordinator() || existing().ownerId == request.auth.uid || request.auth.uid in existing().viewerIds
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() || resource.data.ownerId == request.auth.uid || request.auth.uid in resource.data.viewerIds
+      );
+      allow create: if isValidId(checkinId) && isSignedIn() && isValidGpsCheckIn(incoming())
+        && incoming().id == checkinId
+        && incoming().ownerId == request.auth.uid
+        && exists(/databases/$(database)/documents/delegates/$(incoming().delegateId))
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(checkinId) && isAdmin();
+    }
+
+    // Append-Only Audit Logs
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isSignedIn() && (
+        isAdmin() || existing().actorUid == request.auth.uid || request.auth.uid in existing().viewerIds
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() || resource.data.actorUid == request.auth.uid || request.auth.uid in resource.data.viewerIds
+      );
+      allow create: if isValidId(logId) && isSignedIn() && isValidAuditLog(incoming())
+        && incoming().id == logId
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // System-Wide Campaign Settings (Super Admin Only Write)
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && isSignedIn();
+      allow list: if isAdmin();
+      allow create: if isValidId(settingId) && isAdmin() && isValidCampaignSettings(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(settingId) && isAdmin() && isValidCampaignSettings(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+  }
+}

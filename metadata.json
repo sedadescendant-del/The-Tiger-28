@@ -1,0 +1,10 @@
+{
+  "name": "Remix AK 28 Movement Victory Mapping System",
+  "description": "Flag bearer campaign management platform with 5-tier territorial mapping, real-time geolocation, delegate registry, donation tracking, biometric security, and encrypted audit log exports.",
+  "requestFramePermissions": [
+    "geolocation"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

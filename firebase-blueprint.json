@@ -1,0 +1,631 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Campaign platform user account with role and biometric verification status (non-PII).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^[a-z0-9._\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["super_admin", "coordinator", "delegate"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "suspended"]
+        },
+        "biometricEnrolled": {
+          "type": "boolean"
+        },
+        "biometricType": {
+          "type": "string",
+          "enum": ["webauthn", "passkey_pin", "none"]
+        },
+        "biometricCredentialId": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "assignedRegionId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "role", "status", "biometricEnrolled", "biometricType", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII for a platform user account.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^[a-z0-9._\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "telephone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "updatedAt"]
+    },
+    "BootstrapClaim": {
+      "title": "BootstrapClaim",
+      "description": "One-time sentinel claiming the initial Super Admin account for username/password login.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "claimedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerUid", "claimedAt"]
+    },
+    "AdminGrant": {
+      "title": "AdminGrant",
+      "description": "Authoritative Super Admin grant document.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "grantedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "grantedBy", "createdAt"]
+    },
+    "TerritoryUnit": {
+      "title": "TerritoryUnit",
+      "description": "Hierarchical campaign unit: Region, District, Constituent, Section, or Zone.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "campaignId": {
+          "type": "string",
+          "enum": ["ak28"]
+        },
+        "level": {
+          "type": "string",
+          "enum": ["region", "district", "constituent", "section", "zone"]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "parentId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "regionId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "districtId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "constituentId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "sectionId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "lat": {
+          "type": "number"
+        },
+        "lng": {
+          "type": "number"
+        },
+        "targetVolunteers": {
+          "type": "number"
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "campaignId", "level", "name", "code", "lat", "lng", "targetVolunteers", "createdBy", "createdAt", "updatedAt"]
+    },
+    "DelegateProfile": {
+      "title": "DelegateProfile",
+      "description": "Grassroots volunteer or delegate operational profile (non-PII fields).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "campaignId": {
+          "type": "string",
+          "enum": ["ak28"]
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "position": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "sex": {
+          "type": "string",
+          "enum": ["Male", "Female", "Other"]
+        },
+        "pictureUrl": {
+          "type": "string",
+          "maxLength": 300000
+        },
+        "regionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "districtId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "constituentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "sectionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "zoneId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "territoryPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "lat": {
+          "type": "number"
+        },
+        "lng": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "on_field", "inactive"]
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "viewerIds": {
+          "type": "array"
+        },
+        "lastCheckInAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "campaignId", "fullName", "position", "sex", "pictureUrl", "regionId", "districtId", "constituentId", "sectionId", "zoneId", "territoryPath", "lat", "lng", "status", "ownerId", "viewerIds", "createdAt", "updatedAt"]
+    },
+    "DelegateContactPrivate": {
+      "title": "DelegateContactPrivate",
+      "description": "Isolated PII (telephone number and physical address) for a delegate.",
+      "type": "object",
+      "properties": {
+        "delegateId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "telephone": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 40
+        },
+        "address": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 240
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["delegateId", "ownerId", "telephone", "address", "updatedAt"]
+    },
+    "DonationRecord": {
+      "title": "DonationRecord",
+      "description": "Secure campaign donation record with receipt reference and verification workflow.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "campaignId": {
+          "type": "string",
+          "enum": ["ak28"]
+        },
+        "donorName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "donorCategory": {
+          "type": "string",
+          "enum": ["Individual", "Grassroots Group", "Diaspora", "Patron"]
+        },
+        "amount": {
+          "type": "number"
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["SLL", "USD"]
+        },
+        "method": {
+          "type": "string",
+          "enum": ["Mobile Money", "Bank Transfer", "Cash", "Card"]
+        },
+        "receiptRef": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64
+        },
+        "regionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "districtId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "constituentId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "sectionId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "zoneId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "territoryPath": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "verified", "flagged"]
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "recordedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "recordedByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "viewerIds": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "campaignId", "donorName", "donorCategory", "amount", "currency", "method", "receiptRef", "regionId", "territoryPath", "status", "recordedByUid", "recordedByName", "viewerIds", "createdAt", "updatedAt"]
+    },
+    "GpsCheckIn": {
+      "title": "GpsCheckIn",
+      "description": "Real-time field geolocation check-in event linked to a delegate.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "delegateId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "delegateName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "territoryPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "lat": {
+          "type": "number"
+        },
+        "lng": {
+          "type": "number"
+        },
+        "accuracyMeters": {
+          "type": "number"
+        },
+        "activityNote": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "viewerIds": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "delegateId", "delegateName", "territoryPath", "lat", "lng", "accuracyMeters", "ownerId", "viewerIds", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable security & operational audit log entry for automatic encrypted PDF archival.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "actorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "actorRole": {
+          "type": "string",
+          "enum": ["super_admin", "coordinator", "delegate"]
+        },
+        "action": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "category": {
+          "type": "string",
+          "enum": ["auth", "biometric", "delegate", "donation", "geolocation", "territory", "export", "settings"]
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 300
+        },
+        "viewerIds": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "actorUid", "actorName", "actorRole", "action", "category", "summary", "viewerIds", "createdAt"]
+    },
+    "CampaignSettings": {
+      "title": "CampaignSettings",
+      "description": "System-wide configuration controlled strictly by Super Admin.",
+      "type": "object",
+      "properties": {
+        "campaignName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "flagBearerName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "slogan": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "fundraisingGoal": {
+          "type": "number"
+        },
+        "defaultCurrency": {
+          "type": "string",
+          "enum": ["SLL", "USD"]
+        },
+        "autoExportLogThreshold": {
+          "type": "number"
+        },
+        "requireBiometricForSensitive": {
+          "type": "boolean"
+        },
+        "requireBiometricUnlock": {
+          "type": "boolean"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["campaignName", "flagBearerName", "slogan", "fundraisingGoal", "defaultCurrency", "autoExportLogThreshold", "requireBiometricForSensitive", "requireBiometricUnlock", "updatedBy", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Public account metadata and role status per authenticated user."
+    },
+    "/bootstrap/{docId}": {
+      "schema": { "$ref": "#/entities/BootstrapClaim" },
+      "description": "One-time bootstrap claim assigning the first Super Admin account."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Isolated account metadata (username, legacy email, telephone) restricted to owner and Super Admin."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminGrant" },
+      "description": "Authoritative Super Admin grant list."
+    },
+    "/territories/{territoryId}": {
+      "schema": { "$ref": "#/entities/TerritoryUnit" },
+      "description": "5-level campaign hierarchy: Region, District, Constituent, Section, Zone."
+    },
+    "/delegates/{delegateId}": {
+      "schema": { "$ref": "#/entities/DelegateProfile" },
+      "description": "Grassroots volunteers and delegates with position, sex, picture, territory, and coordinates."
+    },
+    "/delegates/{delegateId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/DelegateContactPrivate" },
+      "description": "Isolated delegate telephone number and physical address restricted to owner and Super Admin."
+    },
+    "/donations/{donationId}": {
+      "schema": { "$ref": "#/entities/DonationRecord" },
+      "description": "Campaign donation ledger with receipt references and admin verification state."
+    },
+    "/gpsCheckins/{checkinId}": {
+      "schema": { "$ref": "#/entities/GpsCheckIn" },
+      "description": "Real-time field geolocation check-in events."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Append-only operational and security audit log entries."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/CampaignSettings" },
+      "description": "System-wide campaign configuration managed by Super Admin."
+    }
+  }
+}

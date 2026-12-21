@@ -1,0 +1,359 @@
+import ExcelJS from 'exceljs';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import { toIsoString } from './firebase';
+import type {
+  AuditLogEntry,
+  CampaignSettings,
+  DelegateRecord,
+  DonationRecord,
+  TerritoryUnit,
+} from '../types/campaign';
+
+const LION_SEAL_PATH = '/src/assets/images/lion_crest_seal_1795948656040.jpg';
+
+async function loadImageDataUrl(url: string): Promise<string | null> {
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    return await new Promise<string | null>((resolve) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return null;
+  }
+}
+
+function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function addBrandedHeader(
+  doc: jsPDF,
+  title: string,
+  subtitle: string,
+  encryptedNotice?: string
+): Promise<number> {
+  const pageWidth = doc.internal.pageSize.getWidth();
+  doc.setFillColor(5, 46, 22); // #052E16 deep forest green
+  doc.rect(0, 0, pageWidth, 34, 'F');
+
+  const seal = await loadImageDataUrl(LION_SEAL_PATH);
+  if (seal) {
+    try {
+      doc.addImage(seal, 'JPEG', 12, 5, 22, 22);
+    } catch {
+      // Proceed cleanly without image if decoding fails
+    }
+  }
+
+  const textX = seal ? 39 : 14;
+  doc.setTextColor(251, 191, 36); // amber-400 gold accent
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(13);
+  doc.text('AK 28 MOVEMENT VICTORY MAPPING SYSTEM', textX, 14);
+
+  doc.setTextColor(236, 253, 245); // emerald-50
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(10);
+  doc.text(title, textX, 21);
+
+  doc.setTextColor(167, 243, 208); // emerald-200
+  doc.setFontSize(8);
+  doc.text(`${subtitle} · Generated ${new Date().toLocaleString()}`, textX, 28);
+
+  if (encryptedNotice) {
+    doc.setFillColor(180, 83, 9);
+    doc.rect(pageWidth - 62, 8, 50, 9, 'F');
+    doc.setTextColor(255, 255, 255);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.text(encryptedNotice, pageWidth - 59, 14);
+  }
+
+  return 42;
+}
+
+export async function exportDelegatesPdf(
+  delegates: DelegateRecord[],
+  scopeLabel: string
+): Promise<void> {
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const startY = await addBrandedHeader(
+    doc,
+    'Grassroots Delegates & Field Volunteers Roster',
+    `Scope: ${scopeLabel} · Records: ${delegates.length}`
+  );
+
+  autoTable(doc, {
+    startY,
+    head: [['Full Name', 'Position', 'Sex', 'Telephone', 'Address', 'Territory Hierarchy', 'Status', 'Coordinates']],
+    body: delegates.map((d) => [
+      d.fullName,
+      d.position,
+      d.sex,
+      d.telephone || 'Protected',
+      d.address || 'Protected',
+      d.territoryPath,
+      d.status.toUpperCase(),
+      `${d.lat.toFixed(4)}, ${d.lng.toFixed(4)}`,
+    ]),
+    styles: { fontSize: 8, cellPadding: 2.5 },
+    headStyles: { fillColor: [6, 78, 59], textColor: [255, 255, 255], fontStyle: 'bold' },
+    alternateRowStyles: { fillColor: [240, 253, 244] },
+  });
+
+  doc.save(`AK28_Delegates_Report_${new Date().toISOString().slice(0, 10)}.pdf`);
+}
+
+export async function exportDonationsPdf(
+  donations: DonationRecord[],
+  scopeLabel: string,
+  currency: string
+): Promise<void> {
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const totalVerified = donations
+    .filter((d) => d.status === 'verified')
+    .reduce((sum, d) => sum + d.amount, 0);
+
+  const startY = await addBrandedHeader(
+    doc,
+    'Campaign Donation & Financial Verification Ledger',
+    `Scope: ${scopeLabel} · Verified Total: ${currency} ${totalVerified.toLocaleString()}`
+  );
+
+  autoTable(doc, {
+    startY,
+    head: [['Receipt Ref', 'Donor Name', 'Category', 'Amount', 'Method', 'Territory', 'Recorded By', 'Status', 'Date']],
+    body: donations.map((d) => [
+      d.receiptRef,
+      d.donorName,
+      d.donorCategory,
+      `${d.currency} ${d.amount.toLocaleString()}`,
+      d.method,
+      d.territoryPath,
+      d.recordedByName,
+      d.status.toUpperCase(),
+      toIsoString(d.createdAt).slice(0, 16).replace('T', ' '),
+    ]),
+    styles: { fontSize: 8, cellPadding: 2.5 },
+    headStyles: { fillColor: [6, 78, 59], textColor: [255, 255, 255], fontStyle: 'bold' },
+    alternateRowStyles: { fillColor: [240, 253, 244] },
+  });
+
+  doc.save(`AK28_Donations_Ledger_${new Date().toISOString().slice(0, 10)}.pdf`);
+}
+
+export async function exportEncryptedAuditLogsPdf(
+  logs: AuditLogEntry[],
+  pdfPassword: string,
+  triggerReason: 'automatic' | 'manual'
+): Promise<{ filename: string; digestHex: string }> {
+  const safePassword = pdfPassword.trim() || 'AK28-Secure-Log';
+  const doc = new jsPDF({
+    orientation: 'landscape',
+    unit: 'mm',
+    format: 'a4',
+    encryption: {
+      userPassword: safePassword,
+      ownerPassword: `${safePassword}-OWNER-KEY`,
+      userPermissions: ['print'],
+    },
+  });
+
+  const payloadString = logs.map((l) => `${l.id}|${l.actorUid}|${l.action}|${toIsoString(l.createdAt)}`).join('\n');
+  const hashBuffer = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(payloadString));
+  const digestHex = Array.from(new Uint8Array(hashBuffer))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+    .slice(0, 24)
+    .toUpperCase();
+
+  const startY = await addBrandedHeader(
+    doc,
+    `Encrypted Security & Activity Audit Logs (${triggerReason.toUpperCase()} ARCHIVE)`,
+    `Entries: ${logs.length} · Integrity Digest: ${digestHex}`,
+    'AES/RC4 ENCRYPTED PDF'
+  );
+
+  autoTable(doc, {
+    startY,
+    head: [['Timestamp (UTC)', 'Actor', 'Role', 'Category', 'Action', 'Operational Summary']],
+    body: logs.map((l) => [
+      toIsoString(l.createdAt).slice(0, 19).replace('T', ' '),
+      l.actorName,
+      l.actorRole.toUpperCase(),
+      l.category.toUpperCase(),
+      l.action,
+      l.summary,
+    ]),
+    styles: { fontSize: 8, cellPadding: 2.5 },
+    headStyles: { fillColor: [6, 78, 59], textColor: [255, 255, 255], fontStyle: 'bold' },
+    alternateRowStyles: { fillColor: [240, 253, 244] },
+  });
+
+  const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const filename = `AK28_Audit_Log_${timestamp}_ENCRYPTED.pdf`;
+  doc.save(filename);
+
+  return { filename, digestHex };
+}
+
+export async function exportCampaignExcel(params: {
+  delegates: DelegateRecord[];
+  donations: DonationRecord[];
+  territories: TerritoryUnit[];
+  auditLogs: AuditLogEntry[];
+  settings: CampaignSettings;
+  scopeLabel: string;
+}): Promise<void> {
+  const { delegates, donations, territories, auditLogs, settings, scopeLabel } = params;
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'AK 28 Movement Victory Mapping System';
+  workbook.created = new Date();
+
+  const styleHeader = (row: ExcelJS.Row) => {
+    row.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
+    row.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF064E3B' } };
+    row.alignment = { vertical: 'middle', horizontal: 'left' };
+    row.height = 24;
+  };
+
+  // Sheet 1: Summary
+  const summarySheet = workbook.addWorksheet('Executive Summary');
+  summarySheet.columns = [
+    { header: 'Metric', key: 'metric', width: 34 },
+    { header: 'Value', key: 'value', width: 42 },
+  ];
+  styleHeader(summarySheet.getRow(1));
+  const verifiedSum = donations.filter((d) => d.status === 'verified').reduce((s, d) => s + d.amount, 0);
+  summarySheet.addRows([
+    { metric: 'Campaign Platform', value: 'AK 28 MOVEMENT VICTORY MAPPING SYSTEM' },
+    { metric: 'Flag Bearer', value: settings.flagBearerName },
+    { metric: 'Filter Scope', value: scopeLabel },
+    { metric: 'Total Delegates / Volunteers', value: delegates.length },
+    { metric: 'Active Field Units', value: delegates.filter((d) => d.status === 'on_field').length },
+    { metric: 'Territory Units Configured', value: territories.length },
+    { metric: 'Verified Donations Total', value: `${settings.defaultCurrency} ${verifiedSum.toLocaleString()}` },
+    { metric: 'Exported At', value: new Date().toISOString() },
+  ]);
+
+  // Sheet 2: Delegates
+  const delSheet = workbook.addWorksheet('Delegates');
+  delSheet.columns = [
+    { header: 'Full Name', key: 'fullName', width: 26 },
+    { header: 'Position', key: 'position', width: 22 },
+    { header: 'Sex', key: 'sex', width: 10 },
+    { header: 'Telephone', key: 'telephone', width: 18 },
+    { header: 'Address', key: 'address', width: 30 },
+    { header: 'Territory Hierarchy', key: 'territoryPath', width: 40 },
+    { header: 'Status', key: 'status', width: 12 },
+    { header: 'Latitude', key: 'lat', width: 14 },
+    { header: 'Longitude', key: 'lng', width: 14 },
+  ];
+  styleHeader(delSheet.getRow(1));
+  delegates.forEach((d) =>
+    delSheet.addRow({
+      fullName: d.fullName,
+      position: d.position,
+      sex: d.sex,
+      telephone: d.telephone || 'Protected',
+      address: d.address || 'Protected',
+      territoryPath: d.territoryPath,
+      status: d.status,
+      lat: d.lat,
+      lng: d.lng,
+    })
+  );
+
+  // Sheet 3: Donations
+  const donSheet = workbook.addWorksheet('Donations');
+  donSheet.columns = [
+    { header: 'Receipt Ref', key: 'receiptRef', width: 20 },
+    { header: 'Donor Name', key: 'donorName', width: 24 },
+    { header: 'Category', key: 'donorCategory', width: 18 },
+    { header: 'Currency', key: 'currency', width: 10 },
+    { header: 'Amount', key: 'amount', width: 14 },
+    { header: 'Method', key: 'method', width: 16 },
+    { header: 'Territory', key: 'territoryPath', width: 34 },
+    { header: 'Recorded By', key: 'recordedByName', width: 20 },
+    { header: 'Status', key: 'status', width: 12 },
+    { header: 'Date', key: 'createdAt', width: 22 },
+  ];
+  styleHeader(donSheet.getRow(1));
+  donations.forEach((d) =>
+    donSheet.addRow({
+      receiptRef: d.receiptRef,
+      donorName: d.donorName,
+      donorCategory: d.donorCategory,
+      currency: d.currency,
+      amount: d.amount,
+      method: d.method,
+      territoryPath: d.territoryPath,
+      recordedByName: d.recordedByName,
+      status: d.status,
+      createdAt: toIsoString(d.createdAt),
+    })
+  );
+
+  // Sheet 4: Territory Hierarchy
+  const terSheet = workbook.addWorksheet('Territories');
+  terSheet.columns = [
+    { header: 'Level', key: 'level', width: 15 },
+    { header: 'Code', key: 'code', width: 14 },
+    { header: 'Name', key: 'name', width: 28 },
+    { header: 'Target Volunteers', key: 'targetVolunteers', width: 18 },
+    { header: 'Latitude', key: 'lat', width: 14 },
+    { header: 'Longitude', key: 'lng', width: 14 },
+  ];
+  styleHeader(terSheet.getRow(1));
+  territories.forEach((t) =>
+    terSheet.addRow({
+      level: t.level.toUpperCase(),
+      code: t.code,
+      name: t.name,
+      targetVolunteers: t.targetVolunteers,
+      lat: t.lat,
+      lng: t.lng,
+    })
+  );
+
+  // Sheet 5: Audit Logs
+  const logSheet = workbook.addWorksheet('Audit Logs');
+  logSheet.columns = [
+    { header: 'Timestamp', key: 'createdAt', width: 24 },
+    { header: 'Actor', key: 'actorName', width: 22 },
+    { header: 'Role', key: 'actorRole', width: 14 },
+    { header: 'Category', key: 'category', width: 14 },
+    { header: 'Action', key: 'action', width: 24 },
+    { header: 'Summary', key: 'summary', width: 44 },
+  ];
+  styleHeader(logSheet.getRow(1));
+  auditLogs.forEach((l) =>
+    logSheet.addRow({
+      createdAt: toIsoString(l.createdAt),
+      actorName: l.actorName,
+      actorRole: l.actorRole,
+      category: l.category,
+      action: l.action,
+      summary: l.summary,
+    })
+  );
+
+  const buffer = await workbook.xlsx.writeBuffer();
+  const blob = new Blob([buffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  triggerBlobDownload(blob, `AK28_Campaign_Workbook_${new Date().toISOString().slice(0, 10)}.xlsx`);
+}
