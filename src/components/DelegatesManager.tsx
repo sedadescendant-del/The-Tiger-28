@@ -27,11 +27,71 @@ const REGIONAL_EXECUTIVE_REGIONS = [
   'Western Region',
 ];
 
+const DISTRICTS_BY_REGION: Record<string, string[]> = {
+  'Eastern Region': ['Kailahun District', 'Kenema District', 'Kono District'],
+  'Southern Region': ['Bo District', 'Bonthe District', 'Moyamba District', 'Pujehun District'],
+  'North East Region': [
+    'Bombali District',
+    'Falaba District',
+    'Koinadugu District',
+    'Tonkolili District',
+  ],
+  'North West Region': ['Kambia District', 'Karene District', 'Port Loko District'],
+  'Western Region': [
+    'Western Rural District',
+    'Western Urban District',
+    'East Rural District',
+    'Central District',
+    'West Urban District',
+    'East Urban District',
+  ],
+};
+
+const PARLIAMENT_DISTRICTS = [
+  'Kailahun District',
+  'Kenema District',
+  'Kono District',
+  'Falaba District',
+  'Koinadugu District',
+  'Tonkolili District',
+  'Bombali District',
+  'Kambia District',
+  'Karene District',
+  'Port Loko District',
+  'Bo District',
+  'Bonthe District',
+  'Moyamba District',
+  'Pujehun District',
+  'Western Rural District',
+  'Western Urban District',
+];
+
+const COUNCILLOR_DISTRICTS = [
+  'Kailahun District',
+  'Kenema District',
+  'Kono District',
+  'Bo District',
+  'Bonthe District',
+  'Moyamba District',
+  'Pujehun District',
+  'Falaba District',
+  'Koinadugu District',
+  'Bombali District',
+  'Tonkolili District',
+  'Kambia District',
+  'Karene District',
+  'Port Loko District',
+  'Western Area',
+  'Western Rural District',
+  'Western Urban District',
+];
+
 interface CommitteeEntryRecord {
   id: string;
   campaignId: string;
   section: string;
   region?: string;
+  district?: string;
   fullName: string;
   role: string;
   ownerId: string;
@@ -46,6 +106,12 @@ interface SectionConfig {
   hasRegion?: boolean;
   regionLabel?: string;
   regionOptions?: string[];
+  hasDistrict?: boolean;
+  districtLabel?: string;
+  districtOptions?: string[];
+  districtsByRegion?: Record<string, string[]>;
+  hideRole?: boolean;
+  defaultRoleValue?: string;
   nameLabel: string;
   namePlaceholder: string;
   roleLabel: string;
@@ -121,16 +187,60 @@ const DELEGATE_SECTIONS: SectionConfig[] = [
     regionOptions: REGIONAL_EXECUTIVE_REGIONS,
     nameLabel: 'New Member',
     namePlaceholder: 'Enter member full name',
-    roleLabel: 'Position',
-    rolePlaceholder: 'Enter member position',
+    roleLabel: 'Title',
+    rolePlaceholder: 'Enter member title',
     tableNameHeader: 'Member Name',
-    tableRoleHeader: 'Position',
+    tableRoleHeader: 'Title',
     itemSingular: 'delegate',
     itemPlural: 'delegates',
     auditEntity: 'Regional Executive',
     emptyMessage:
-      'No Regional Executive Delegates added yet. Select a Region, then enter a New Member and Position above to save.',
+      'No Regional Executive Delegates added yet. Select a Region, then enter a New Member and Title above to save.',
     loadingMessage: 'Loading Regional Executive Delegates...',
+  },
+  {
+    sectionKey: 'MEMBERS OF PARLIAMENT',
+    title: 'MEMBERS OF PARLIAMENT',
+    idPrefix: 'mp',
+    hasDistrict: true,
+    districtLabel: 'District',
+    districtOptions: PARLIAMENT_DISTRICTS,
+    hideRole: true,
+    defaultRoleValue: 'Member of Parliament',
+    nameLabel: 'New Member',
+    namePlaceholder: 'Enter MP full name',
+    roleLabel: 'Title',
+    rolePlaceholder: '',
+    tableNameHeader: 'Member Name',
+    tableRoleHeader: 'Title',
+    itemSingular: 'member',
+    itemPlural: 'members',
+    auditEntity: 'Member of Parliament',
+    emptyMessage:
+      'No Members of Parliament added yet. Select a District and enter a New Member above to save.',
+    loadingMessage: 'Loading Members of Parliament...',
+  },
+  {
+    sectionKey: 'COUNCILLOR',
+    title: 'COUNCILLOR',
+    idPrefix: 'councillor',
+    hasDistrict: true,
+    districtLabel: 'District',
+    districtOptions: COUNCILLOR_DISTRICTS,
+    hideRole: true,
+    defaultRoleValue: 'Councillor',
+    nameLabel: 'Name/Title',
+    namePlaceholder: 'Enter councillor name or title',
+    roleLabel: 'Title',
+    rolePlaceholder: '',
+    tableNameHeader: 'Name/Title',
+    tableRoleHeader: 'Title',
+    itemSingular: 'councillor',
+    itemPlural: 'councillors',
+    auditEntity: 'Councillor',
+    emptyMessage:
+      'No Councillors added yet. Select a District and enter a Name/Title above to save.',
+    loadingMessage: 'Loading Councillors...',
   },
 ];
 
@@ -198,7 +308,16 @@ const CommitteeSectionCard: React.FC<SectionCardProps> = ({
   onAudit,
 }) => {
   const defaultRegion = config.regionOptions?.[0] ?? '';
+  const getDistricts = (reg: string): string[] => {
+    if (config.districtOptions && config.districtOptions.length > 0) {
+      return config.districtOptions;
+    }
+    return config.districtsByRegion?.[reg] ?? [];
+  };
+  const defaultDistrict = getDistricts(defaultRegion)[0] ?? '';
+
   const [newRegion, setNewRegion] = useState(defaultRegion);
+  const [newDistrict, setNewDistrict] = useState(defaultDistrict);
   const [newName, setNewName] = useState('');
   const [newRole, setNewRole] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -208,6 +327,7 @@ const CommitteeSectionCard: React.FC<SectionCardProps> = ({
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editRegion, setEditRegion] = useState('');
+  const [editDistrict, setEditDistrict] = useState('');
   const [editName, setEditName] = useState('');
   const [editRole, setEditRole] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
@@ -216,24 +336,47 @@ const CommitteeSectionCard: React.FC<SectionCardProps> = ({
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const regionInputId = `${config.idPrefix}-region`;
+  const districtInputId = `${config.idPrefix}-district`;
   const nameInputId = `${config.idPrefix}-new-member`;
   const roleInputId = `${config.idPrefix}-member-role`;
+
+  const availableDistricts = getDistricts(newRegion);
+  const editAvailableDistricts = getDistricts(editRegion);
 
   const canModify = (entry: CommitteeEntryRecord): boolean => {
     return isAdmin || entry.ownerId === currentUserUid;
   };
 
+  const handleRegionChange = (nextRegion: string) => {
+    setNewRegion(nextRegion);
+    if (config.hasDistrict) {
+      const nextDistricts = getDistricts(nextRegion);
+      setNewDistrict(nextDistricts[0] ?? '');
+    }
+    if (feedback) setFeedback(null);
+  };
+
+  const handleEditRegionChange = (nextRegion: string) => {
+    setEditRegion(nextRegion);
+    if (config.hasDistrict) {
+      const nextDistricts = getDistricts(nextRegion);
+      setEditDistrict(nextDistricts[0] ?? '');
+    }
+  };
+
   const handleAddEntry = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedRegion = newRegion.trim();
+    const trimmedDistrict = newDistrict.trim();
     const trimmedName = newName.trim();
-    const trimmedRole = newRole.trim();
+    const resolvedRole = config.hideRole ? (config.defaultRoleValue ?? 'Member') : newRole.trim();
 
     if (config.hasRegion && !trimmedRegion) {
-      setFeedback({
-        type: 'error',
-        message: 'Please select a region.',
-      });
+      setFeedback({ type: 'error', message: 'Please select a region.' });
+      return;
+    }
+    if (config.hasDistrict && !trimmedDistrict) {
+      setFeedback({ type: 'error', message: 'Please select a district.' });
       return;
     }
     if (trimmedName.length < 2) {
@@ -243,7 +386,7 @@ const CommitteeSectionCard: React.FC<SectionCardProps> = ({
       });
       return;
     }
-    if (trimmedRole.length < 2) {
+    if (!config.hideRole && resolvedRole.length < 2) {
       setFeedback({
         type: 'error',
         message: `Please enter a valid ${config.roleLabel.toLowerCase()} (at least 2 characters).`,
@@ -262,7 +405,7 @@ const CommitteeSectionCard: React.FC<SectionCardProps> = ({
       campaignId: CAMPAIGN_ID,
       section: config.sectionKey,
       fullName: trimmedName,
-      role: trimmedRole,
+      role: resolvedRole,
       ownerId: currentUserUid,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -270,22 +413,36 @@ const CommitteeSectionCard: React.FC<SectionCardProps> = ({
     if (config.hasRegion) {
       payload.region = trimmedRegion;
     }
+    if (config.hasDistrict) {
+      payload.district = trimmedDistrict;
+    }
 
     try {
       await setDoc(doc(db, COLLECTION_NAME, id), payload);
 
       setNewName('');
       setNewRole('');
+      const locationLabel = [
+        config.hasRegion ? trimmedRegion : '',
+        config.hasDistrict ? trimmedDistrict : '',
+      ]
+        .filter(Boolean)
+        .join(' / ');
       setFeedback({
         type: 'success',
-        message: config.hasRegion
-          ? `${trimmedName} added as ${trimmedRole} (${trimmedRegion}).`
-          : `${trimmedName} added as ${trimmedRole}.`,
+        message: config.hideRole
+          ? locationLabel
+            ? `${trimmedName} added (${locationLabel}).`
+            : `${trimmedName} added.`
+          : locationLabel
+            ? `${trimmedName} added as ${resolvedRole} (${locationLabel}).`
+            : `${trimmedName} added as ${resolvedRole}.`,
       });
 
       try {
-        const regionTag = config.hasRegion ? ` [${trimmedRegion}]` : '';
-        const summary = `Added ${trimmedName} (${trimmedRole})${regionTag} to ${config.title}`.slice(
+        const locationTag = locationLabel ? ` [${locationLabel}]` : '';
+        const roleTag = config.hideRole ? '' : ` (${resolvedRole})`;
+        const summary = `Added ${trimmedName}${roleTag}${locationTag} to ${config.title}`.slice(
           0,
           295
         );
@@ -308,10 +465,13 @@ const CommitteeSectionCard: React.FC<SectionCardProps> = ({
   };
 
   const startEdit = (entry: CommitteeEntryRecord) => {
+    const initialRegion = entry.region ?? defaultRegion;
+    const initialDistricts = getDistricts(initialRegion);
     setConfirmDeleteId(null);
     setFeedback(null);
     setEditingId(entry.id);
-    setEditRegion(entry.region ?? defaultRegion);
+    setEditRegion(initialRegion);
+    setEditDistrict(entry.district ?? initialDistricts[0] ?? '');
     setEditName(entry.fullName);
     setEditRole(entry.role);
   };
@@ -319,26 +479,33 @@ const CommitteeSectionCard: React.FC<SectionCardProps> = ({
   const cancelEdit = () => {
     setEditingId(null);
     setEditRegion('');
+    setEditDistrict('');
     setEditName('');
     setEditRole('');
   };
 
   const handleSaveEdit = async (entry: CommitteeEntryRecord) => {
     const trimmedRegion = editRegion.trim();
+    const trimmedDistrict = editDistrict.trim();
     const trimmedName = editName.trim();
-    const trimmedRole = editRole.trim();
+    const resolvedRole = config.hideRole
+      ? (entry.role && entry.role.length >= 2 ? entry.role : config.defaultRoleValue ?? 'Member')
+      : editRole.trim();
 
     if (config.hasRegion && !trimmedRegion) {
-      setFeedback({
-        type: 'error',
-        message: 'Please select a valid region.',
-      });
+      setFeedback({ type: 'error', message: 'Please select a valid region.' });
       return;
     }
-    if (trimmedName.length < 2 || trimmedRole.length < 2) {
+    if (config.hasDistrict && !trimmedDistrict) {
+      setFeedback({ type: 'error', message: 'Please select a valid district.' });
+      return;
+    }
+    if (trimmedName.length < 2 || (!config.hideRole && resolvedRole.length < 2)) {
       setFeedback({
         type: 'error',
-        message: `Both ${config.tableNameHeader.toLowerCase()} and ${config.tableRoleHeader.toLowerCase()} must be at least 2 characters.`,
+        message: config.hideRole
+          ? `${config.tableNameHeader} must be at least 2 characters.`
+          : `Both ${config.tableNameHeader.toLowerCase()} and ${config.tableRoleHeader.toLowerCase()} must be at least 2 characters.`,
       });
       return;
     }
@@ -349,11 +516,14 @@ const CommitteeSectionCard: React.FC<SectionCardProps> = ({
 
     const updatePayload: Record<string, unknown> = {
       fullName: trimmedName,
-      role: trimmedRole,
+      role: resolvedRole,
       updatedAt: serverTimestamp(),
     };
     if (config.hasRegion) {
       updatePayload.region = trimmedRegion;
+    }
+    if (config.hasDistrict) {
+      updatePayload.district = trimmedDistrict;
     }
 
     try {
@@ -363,9 +533,18 @@ const CommitteeSectionCard: React.FC<SectionCardProps> = ({
       setFeedback({ type: 'success', message: `Updated ${trimmedName}.` });
 
       try {
-        const regionTag = config.hasRegion ? ` [${trimmedRegion}]` : '';
-        const summary =
-          `Updated ${entry.fullName} to ${trimmedName} (${trimmedRole})${regionTag}`.slice(0, 295);
+        const locationLabel = [
+          config.hasRegion ? trimmedRegion : '',
+          config.hasDistrict ? trimmedDistrict : '',
+        ]
+          .filter(Boolean)
+          .join(' / ');
+        const locationTag = locationLabel ? ` [${locationLabel}]` : '';
+        const roleTag = config.hideRole ? '' : ` (${resolvedRole})`;
+        const summary = `Updated ${entry.fullName} to ${trimmedName}${roleTag}${locationTag}`.slice(
+          0,
+          295
+        );
         await onAudit(`Update ${config.auditEntity}`, summary);
       } catch {
         // non-blocking audit log
@@ -417,6 +596,13 @@ const CommitteeSectionCard: React.FC<SectionCardProps> = ({
     }
   };
 
+  const isSubmitDisabled =
+    submitting ||
+    !newName.trim() ||
+    (!config.hideRole && !newRole.trim()) ||
+    (Boolean(config.hasRegion) && !newRegion.trim()) ||
+    (Boolean(config.hasDistrict) && !newDistrict.trim());
+
   return (
     <section className="bg-white text-slate-900 rounded-xl border border-emerald-200 overflow-hidden shadow-sm">
       <div className="bg-[#042411] text-emerald-50 px-6 py-4 border-b border-emerald-800 flex items-center justify-between gap-4">
@@ -436,35 +622,63 @@ const CommitteeSectionCard: React.FC<SectionCardProps> = ({
           onSubmit={handleAddEntry}
           className="rounded-lg border border-emerald-200/90 bg-emerald-50/40 p-4 sm:p-5 space-y-4"
         >
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
-            {config.hasRegion && (
-              <div className="md:col-span-3 space-y-1.5">
-                <label
-                  htmlFor={regionInputId}
-                  className="block text-sm font-semibold text-[#042411]"
-                >
-                  {config.regionLabel ?? 'Region'}
-                </label>
-                <select
-                  id={regionInputId}
-                  value={newRegion}
-                  onChange={(e) => {
-                    setNewRegion(e.target.value);
-                    if (feedback) setFeedback(null);
-                  }}
-                  required
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 focus:border-[#042411] focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
-                >
-                  {(config.regionOptions ?? []).map((reg) => (
-                    <option key={reg} value={reg}>
-                      {reg}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
+          {(config.hasRegion || config.hasDistrict) && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {config.hasRegion && (
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor={regionInputId}
+                    className="block text-sm font-semibold text-[#042411]"
+                  >
+                    {config.regionLabel ?? 'Region'}
+                  </label>
+                  <select
+                    id={regionInputId}
+                    value={newRegion}
+                    onChange={(e) => handleRegionChange(e.target.value)}
+                    required
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 focus:border-[#042411] focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+                  >
+                    {(config.regionOptions ?? []).map((reg) => (
+                      <option key={reg} value={reg}>
+                        {reg}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
-            <div className={`${config.hasRegion ? 'md:col-span-4' : 'md:col-span-5'} space-y-1.5`}>
+              {config.hasDistrict && (
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor={districtInputId}
+                    className="block text-sm font-semibold text-[#042411]"
+                  >
+                    {config.districtLabel ?? 'District'}
+                  </label>
+                  <select
+                    id={districtInputId}
+                    value={newDistrict}
+                    onChange={(e) => {
+                      setNewDistrict(e.target.value);
+                      if (feedback) setFeedback(null);
+                    }}
+                    required
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 focus:border-[#042411] focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+                  >
+                    {availableDistricts.map((dist) => (
+                      <option key={dist} value={dist}>
+                        {dist}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
+            <div className={`${config.hideRole ? 'md:col-span-10' : 'md:col-span-5'} space-y-1.5`}>
               <label htmlFor={nameInputId} className="block text-sm font-semibold text-[#042411]">
                 {config.nameLabel}
               </label>
@@ -483,34 +697,31 @@ const CommitteeSectionCard: React.FC<SectionCardProps> = ({
               />
             </div>
 
-            <div className={`${config.hasRegion ? 'md:col-span-3' : 'md:col-span-5'} space-y-1.5`}>
-              <label htmlFor={roleInputId} className="block text-sm font-semibold text-[#042411]">
-                {config.roleLabel}
-              </label>
-              <input
-                id={roleInputId}
-                type="text"
-                value={newRole}
-                onChange={(e) => {
-                  setNewRole(e.target.value);
-                  if (feedback) setFeedback(null);
-                }}
-                placeholder={config.rolePlaceholder}
-                maxLength={120}
-                required
-                className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#042411] focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
-              />
-            </div>
+            {!config.hideRole && (
+              <div className="md:col-span-5 space-y-1.5">
+                <label htmlFor={roleInputId} className="block text-sm font-semibold text-[#042411]">
+                  {config.roleLabel}
+                </label>
+                <input
+                  id={roleInputId}
+                  type="text"
+                  value={newRole}
+                  onChange={(e) => {
+                    setNewRole(e.target.value);
+                    if (feedback) setFeedback(null);
+                  }}
+                  placeholder={config.rolePlaceholder}
+                  maxLength={120}
+                  required
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#042411] focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+                />
+              </div>
+            )}
 
             <div className="md:col-span-2">
               <button
                 type="submit"
-                disabled={
-                  submitting ||
-                  !newName.trim() ||
-                  !newRole.trim() ||
-                  (Boolean(config.hasRegion) && !newRegion.trim())
-                }
+                disabled={isSubmitDisabled}
                 className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-[#FBBF24] hover:bg-amber-300 disabled:opacity-50 disabled:cursor-not-allowed text-[#042411] font-semibold text-sm px-4 py-2.5 transition-colors"
               >
                 {submitting ? (
@@ -563,8 +774,11 @@ const CommitteeSectionCard: React.FC<SectionCardProps> = ({
                   {config.hasRegion && (
                     <th className="py-3 px-4">{config.regionLabel ?? 'Region'}</th>
                   )}
+                  {config.hasDistrict && (
+                    <th className="py-3 px-4">{config.districtLabel ?? 'District'}</th>
+                  )}
                   <th className="py-3 px-4">{config.tableNameHeader}</th>
-                  <th className="py-3 px-4">{config.tableRoleHeader}</th>
+                  {!config.hideRole && <th className="py-3 px-4">{config.tableRoleHeader}</th>}
                   <th className="py-3 px-4 w-32 text-right">Actions</th>
                 </tr>
               </thead>
@@ -583,7 +797,7 @@ const CommitteeSectionCard: React.FC<SectionCardProps> = ({
                           {isEditing ? (
                             <select
                               value={editRegion}
-                              onChange={(e) => setEditRegion(e.target.value)}
+                              onChange={(e) => handleEditRegionChange(e.target.value)}
                               aria-label="Edit region"
                               className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-sm focus:border-[#042411] focus:outline-none focus:ring-1 focus:ring-emerald-500/30"
                             >
@@ -597,6 +811,27 @@ const CommitteeSectionCard: React.FC<SectionCardProps> = ({
                             <span className="font-medium text-emerald-900">
                               {entry.region || '—'}
                             </span>
+                          )}
+                        </td>
+                      )}
+
+                      {config.hasDistrict && (
+                        <td className="py-3 px-4 text-slate-700 whitespace-nowrap">
+                          {isEditing ? (
+                            <select
+                              value={editDistrict}
+                              onChange={(e) => setEditDistrict(e.target.value)}
+                              aria-label="Edit district"
+                              className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-sm focus:border-[#042411] focus:outline-none focus:ring-1 focus:ring-emerald-500/30"
+                            >
+                              {editAvailableDistricts.map((dist) => (
+                                <option key={dist} value={dist}>
+                                  {dist}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <span>{entry.district || '—'}</span>
                           )}
                         </td>
                       )}
@@ -616,20 +851,22 @@ const CommitteeSectionCard: React.FC<SectionCardProps> = ({
                         )}
                       </td>
 
-                      <td className="py-3 px-4 text-slate-700">
-                        {isEditing ? (
-                          <input
-                            type="text"
-                            value={editRole}
-                            onChange={(e) => setEditRole(e.target.value)}
-                            maxLength={120}
-                            aria-label={`Edit ${config.tableRoleHeader.toLowerCase()}`}
-                            className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-sm focus:border-[#042411] focus:outline-none focus:ring-1 focus:ring-emerald-500/30"
-                          />
-                        ) : (
-                          entry.role
-                        )}
-                      </td>
+                      {!config.hideRole && (
+                        <td className="py-3 px-4 text-slate-700">
+                          {isEditing ? (
+                            <input
+                              type="text"
+                              value={editRole}
+                              onChange={(e) => setEditRole(e.target.value)}
+                              maxLength={120}
+                              aria-label={`Edit ${config.tableRoleHeader.toLowerCase()}`}
+                              className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-sm focus:border-[#042411] focus:outline-none focus:ring-1 focus:ring-emerald-500/30"
+                            />
+                          ) : (
+                            entry.role
+                          )}
+                        </td>
+                      )}
 
                       <td className="py-3 px-4 text-right whitespace-nowrap">
                         {!editable ? (
@@ -743,6 +980,7 @@ export const DelegatesManager: React.FC<Props> = ({
               campaignId: String(d.campaignId ?? CAMPAIGN_ID),
               section: String(d.section ?? ''),
               region: typeof d.region === 'string' ? d.region : undefined,
+              district: typeof d.district === 'string' ? d.district : undefined,
               fullName: String(d.fullName ?? ''),
               role: String(d.role ?? ''),
               ownerId: String(d.ownerId ?? ''),
