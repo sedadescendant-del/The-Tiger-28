@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -11,6 +12,7 @@ import {
   RotateCcw,
   Search,
   SlidersHorizontal,
+  Square,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -27,13 +29,24 @@ import {
   type DelegateMergeSettings,
   type OfficialDelegateEntry,
 } from '../data/slpp14thDelegates';
-import { batchMergeOfficialDelegates } from '../lib/campaignService';
-import type { DelegateRecord, DelegateStatus, TerritoryUnit } from '../types/campaign';
+import {
+  batchMergeOfficialDelegates,
+  mergeAllOfficialDelegates,
+  type MergeAllProgress,
+} from '../lib/campaignService';
+import { seedTerritoriesOnly } from '../lib/seedData';
+import type {
+  DelegateRecord,
+  DelegateStatus,
+  TerritoryUnit,
+  UserRole,
+} from '../types/campaign';
 
 interface Props {
   delegates: DelegateRecord[];
   territories: TerritoryUnit[];
   currentUserUid: string;
+  currentUserRole?: UserRole;
   viewerIds: string[];
   defaultPictureUrl: string;
   mergeSettings: DelegateMergeSettings;
@@ -44,11 +57,52 @@ interface Props {
 }
 
 const PAGE_SIZE = 25;
+const MERGE_ALL_CHUNK_SIZE = 6;
+const QUOTA_UPGRADE_URL =
+  'https://console.firebase.google.com/project/gen-lang-client-0015642553/firestore/databases/ai-studio-remixak28movemen-816420bf-8a04-4fb8-8fe3-fbdd6fb5e7e3/data?openUpgradeDialog=true';
+
+function formatMergeError(err: unknown): { message: string; isQuota: boolean } {
+  const raw = err instanceof Error ? err.message : String(err || 'Unknown error');
+  let detail = raw;
+  try {
+    const parsed = JSON.parse(raw) as { error?: string; path?: string };
+    if (parsed && typeof parsed.error === 'string') {
+      detail = parsed.path ? `${parsed.error} (${parsed.path})` : parsed.error;
+    }
+  } catch {
+    // Plain text error
+  }
+
+  if (/quota|resource-exhausted/i.test(detail)) {
+    return {
+      isQuota: true,
+      message:
+        'Firestore daily write quota reached before finishing. Everything already merged is saved; wait for midnight Pacific reset or upgrade the database.',
+    };
+  }
+  if (/permission-denied|insufficient permissions/i.test(detail)) {
+    return {
+      isQuota: false,
+      message: `Write blocked by database permissions: ${detail}. Verify you are signed in with an active account and territories are initialized.`,
+    };
+  }
+  if (/offline|unavailable|network/i.test(detail)) {
+    return {
+      isQuota: false,
+      message: 'Unable to reach the database right now. Check your connection and try again.',
+    };
+  }
+  return {
+    isQuota: false,
+    message: detail,
+  };
+}
 
 export const OfficialDelegateMergePanel: React.FC<Props> = ({
   delegates,
   territories,
   currentUserUid,
+  currentUserRole,
   viewerIds,
   defaultPictureUrl,
   mergeSettings,
@@ -66,12 +120,50 @@ export const OfficialDelegateMergePanel: React.FC<Props> = ({
 
   const [mergingId, setMergingId] = useState<string | null>(null);
   const [batchMerging, setBatchMerging] = useState(false);
+  const [seedingTerritories, setSeedingTerritories] = useState(false);
+  const [mergeAllRunning, setMergeAllRunning] = useState(false);
+  const [mergeProgress, setMergeProgress] = useState<MergeAllProgress | null>(null);
+  const stopMergeRef = useRef(false);
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
     message: string;
+    isQuota?: boolean;
   } | null>(null);
 
   const [pdfPreviewPage, setPdfPreviewPage] = useState<number | null>(null);
+
+  const safeAudit = async (action: string, summary: string) => {
+    try {
+      await onAudit(action, summary);
+    } catch {
+      // Do not fail a completed merge if audit logging encounters a transient issue
+    }
+  };
+
+  const handleSeedTerritories = async () => {
+    setSeedingTerritories(true);
+    setFeedback(null);
+    try {
+      await seedTerritoriesOnly(currentUserUid);
+      await safeAudit(
+        'TERRITORIES_INITIALIZED',
+        'Initialized Sierra Leone base territory hierarchy for delegate merging.'
+      );
+      setFeedback({
+        type: 'success',
+        message: 'Base Sierra Leone territories initialized. You can now merge delegates.',
+      });
+    } catch (err) {
+      const formatted = formatMergeError(err);
+      setFeedback({
+        type: 'error',
+        message: formatted.message,
+        isQuota: formatted.isQuota,
+      });
+    } finally {
+      setSeedingTerritories(false);
+    }
+  };
 
   const rosterMatchMap = useMemo(
     () => buildRosterMatchMap(delegates, mergeSettings.stripHonorifics),
@@ -171,7 +263,10 @@ export const OfficialDelegateMergePanel: React.FC<Props> = ({
     if (territories.length === 0) {
       setFeedback({
         type: 'error',
-        message: 'Territory hierarchy is still loading. Please wait a moment and try again.',
+        message:
+          currentUserRole === 'super_admin'
+            ? 'Base territories are missing. Click "Initialize Territories" above, then merge.'
+            : 'Territory hierarchy is not ready yet. Ask a Super Admin to initialize territories.',
       });
       return;
     }
@@ -191,7 +286,7 @@ export const OfficialDelegateMergePanel: React.FC<Props> = ({
 
       if (result.mergedCount > 0) {
         onMergeComplete(result.contacts);
-        await onAudit(
+        await safeAudit(
           'DELEGATE_MERGED',
           `Merged ${entry.fullName} (${entry.category}, p.${entry.page}) from 14th National Delegate List.`
         );
@@ -211,9 +306,11 @@ export const OfficialDelegateMergePanel: React.FC<Props> = ({
         });
       }
     } catch (err) {
+      const formatted = formatMergeError(err);
       setFeedback({
         type: 'error',
-        message: err instanceof Error ? err.message : 'Unable to merge official delegate.',
+        message: formatted.message,
+        isQuota: formatted.isQuota,
       });
     } finally {
       setMergingId(null);
@@ -227,7 +324,10 @@ export const OfficialDelegateMergePanel: React.FC<Props> = ({
     if (territories.length === 0) {
       setFeedback({
         type: 'error',
-        message: 'Territory hierarchy is still loading. Please wait a moment and try again.',
+        message:
+          currentUserRole === 'super_admin'
+            ? 'Base territories are missing. Click "Initialize Territories" above, then merge.'
+            : 'Territory hierarchy is not ready yet. Ask a Super Admin to initialize territories.',
       });
       return;
     }
@@ -247,13 +347,13 @@ export const OfficialDelegateMergePanel: React.FC<Props> = ({
 
       if (result.mergedCount > 0) {
         onMergeComplete(result.contacts);
-        await onAudit(
+        await safeAudit(
           'DELEGATES_BATCH_MERGED',
-          `Batch merged ${result.mergedCount} delegates from 14th National Delegate List (${result.skippedCount} skipped).`
+          `Batch merged ${result.mergedCount} delegates from 14th National Delegate List (${result.skippedCount} skipped${result.failedCount > 0 ? `, ${result.failedCount} failed` : ''}).`
         );
         setFeedback({
           type: 'success',
-          message: `Merged ${result.mergedCount} official delegate${result.mergedCount === 1 ? '' : 's'} into the Active Roster${result.skippedCount > 0 ? ` (${result.skippedCount} already linked)` : ''}.`,
+          message: `Merged ${result.mergedCount} official delegate${result.mergedCount === 1 ? '' : 's'} into the Active Roster${result.skippedCount > 0 ? ` (${result.skippedCount} already linked)` : ''}${result.failedCount > 0 ? ` · ${result.failedCount} could not be saved` : ''}.`,
         });
       } else {
         setFeedback({
@@ -262,16 +362,102 @@ export const OfficialDelegateMergePanel: React.FC<Props> = ({
         });
       }
     } catch (err) {
+      const formatted = formatMergeError(err);
       setFeedback({
         type: 'error',
-        message: err instanceof Error ? err.message : 'Batch merge failed. Check permissions and try again.',
+        message: formatted.message,
+        isQuota: formatted.isQuota,
       });
     } finally {
       setBatchMerging(false);
     }
   };
 
+  const handleMergeAll = async () => {
+    if (pendingInFilter.length === 0) return;
+
+    if (territories.length === 0) {
+      setFeedback({
+        type: 'error',
+        message:
+          currentUserRole === 'super_admin'
+            ? 'Base territories are missing. Click "Initialize Territories" above, then merge.'
+            : 'Territory hierarchy is not ready yet. Ask a Super Admin to initialize territories.',
+      });
+      return;
+    }
+
+    stopMergeRef.current = false;
+    setFeedback(null);
+    setMergeAllRunning(true);
+    setBatchMerging(true);
+    setMergeProgress({
+      processed: 0,
+      total: pendingInFilter.length,
+      mergedTotal: 0,
+      skippedTotal: 0,
+      failedTotal: 0,
+      chunkIndex: 0,
+      totalChunks: Math.max(1, Math.ceil(pendingInFilter.length / MERGE_ALL_CHUNK_SIZE)),
+    });
+
+    try {
+      const result = await mergeAllOfficialDelegates({
+        entries: pendingInFilter,
+        territories,
+        existingDelegates: delegates,
+        mergeSettings,
+        ownerId: currentUserUid,
+        viewerIds,
+        defaultPictureUrl,
+        chunkSize: MERGE_ALL_CHUNK_SIZE,
+        shouldStop: () => stopMergeRef.current,
+        onProgress: (progress, chunkContacts) => {
+          setMergeProgress(progress);
+          if (Object.keys(chunkContacts).length > 0) {
+            onMergeComplete(chunkContacts);
+          }
+        },
+      });
+
+      if (result.mergedTotal > 0) {
+        await safeAudit(
+          'DELEGATES_ALL_MERGED',
+          `${result.cancelled ? 'Stopped after merging' : 'Merged all'} ${result.mergedTotal} delegates from 14th National Delegate List (${result.skippedTotal} duplicate/existing skipped${result.failedTotal > 0 ? `, ${result.failedTotal} failed` : ''}).`
+        );
+      }
+
+      if (result.cancelled) {
+        setFeedback({
+          type: 'success',
+          message: `Merge paused after saving ${result.mergedTotal.toLocaleString()} delegate${result.mergedTotal === 1 ? '' : 's'} (${result.skippedTotal.toLocaleString()} skipped${result.failedTotal > 0 ? `, ${result.failedTotal.toLocaleString()} failed` : ''}). Click Merge All Pending to continue.`,
+        });
+      } else {
+        setFeedback({
+          type: 'success',
+          message: `Merged ${result.mergedTotal.toLocaleString()} official delegate${result.mergedTotal === 1 ? '' : 's'} into the Active Roster${result.skippedTotal > 0 ? ` (${result.skippedTotal.toLocaleString()} duplicate or already matched entries skipped)` : ''}${result.failedTotal > 0 ? ` · ${result.failedTotal.toLocaleString()} could not be saved` : ''}.`,
+        });
+      }
+    } catch (err) {
+      const formatted = formatMergeError(err);
+      setFeedback({
+        type: 'error',
+        message: formatted.message,
+        isQuota: formatted.isQuota,
+      });
+    } finally {
+      stopMergeRef.current = false;
+      setMergeAllRunning(false);
+      setBatchMerging(false);
+      setMergeProgress(null);
+    }
+  };
+
   const batchButtonCount = Math.min(mergeSettings.batchMergeSize, pendingInFilter.length);
+  const progressPct =
+    mergeProgress && mergeProgress.total > 0
+      ? Math.min(100, Math.round((mergeProgress.processed / mergeProgress.total) * 100))
+      : 0;
 
   return (
     <div className="space-y-5">
@@ -511,26 +697,65 @@ export const OfficialDelegateMergePanel: React.FC<Props> = ({
         </div>
       </div>
 
+      {/* Missing Territories Banner */}
+      {territories.length === 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl border border-amber-300 bg-amber-50 text-amber-950 text-xs">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+            <span>
+              Sierra Leone territory hierarchy is not loaded yet. Merging requires base Region and Zone records.
+            </span>
+          </div>
+          {currentUserRole === 'super_admin' && (
+            <button
+              type="button"
+              disabled={seedingTerritories}
+              onClick={handleSeedTerritories}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-800 text-white font-semibold hover:bg-emerald-900 disabled:opacity-50 whitespace-nowrap"
+            >
+              {seedingTerritories && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              {seedingTerritories ? 'Initializing...' : 'Initialize Territories'}
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Feedback Banner */}
       {feedback && (
         <div
-          className={`flex items-center justify-between gap-3 px-4 py-3 rounded-xl text-xs font-medium border ${
+          className={`flex items-start justify-between gap-3 px-4 py-3 rounded-xl text-xs font-medium border ${
             feedback.type === 'success'
               ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
               : 'bg-red-50 border-red-300 text-red-900'
           }`}
         >
-          <div className="flex items-center gap-2">
-            {feedback.type === 'success' && (
-              <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+          <div className="flex items-start gap-2">
+            {feedback.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
             )}
-            <span>{feedback.message}</span>
+            <div className="space-y-1">
+              <span>{feedback.message}</span>
+              {feedback.isQuota && (
+                <div>
+                  <a
+                    href={QUOTA_UPGRADE_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="underline font-semibold text-red-900 hover:text-red-700"
+                  >
+                    Open Firebase Database Quota Settings
+                  </a>
+                </div>
+              )}
+            </div>
           </div>
           <button
             type="button"
             onClick={() => setFeedback(null)}
             aria-label="Dismiss message"
-            className="p-1 rounded hover:bg-black/5"
+            className="p-1 rounded hover:bg-black/5 shrink-0"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -616,24 +841,77 @@ export const OfficialDelegateMergePanel: React.FC<Props> = ({
             {pendingInFilter.length.toLocaleString()} pending
           </div>
 
-          <button
-            type="button"
-            disabled={batchMerging || batchButtonCount === 0}
-            onClick={handleBatchMerge}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-amber-400 text-[#052E16] text-xs font-bold hover:bg-amber-300 disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
-          >
-            {batchMerging ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          <div className="flex flex-wrap items-center gap-2">
+            {mergeAllRunning ? (
+              <button
+                type="button"
+                onClick={() => {
+                  stopMergeRef.current = true;
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-red-600 text-white text-xs font-bold hover:bg-red-700 transition-colors whitespace-nowrap"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+                Stop Merge
+              </button>
             ) : (
-              <GitMerge className="w-3.5 h-3.5" />
+              <>
+                <button
+                  type="button"
+                  disabled={batchMerging || batchButtonCount === 0}
+                  onClick={handleBatchMerge}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-slate-100 border border-slate-300 text-slate-800 text-xs font-semibold hover:bg-slate-200 disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+                >
+                  {batchMerging ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <GitMerge className="w-3.5 h-3.5" />
+                  )}
+                  {batchButtonCount > 0 ? `Next Batch (${batchButtonCount})` : 'Batch Complete'}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={batchMerging || pendingInFilter.length === 0}
+                  onClick={handleMergeAll}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-amber-400 text-[#052E16] text-xs font-bold hover:bg-amber-300 disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+                >
+                  <GitMerge className="w-3.5 h-3.5" />
+                  {pendingInFilter.length > 0
+                    ? `Merge All Pending (${pendingInFilter.length.toLocaleString()})`
+                    : 'All Delegates Merged'}
+                </button>
+              </>
             )}
-            {batchMerging
-              ? 'Merging Batch...'
-              : batchButtonCount > 0
-                ? `Merge Next Batch (${batchButtonCount})`
-                : 'Filtered List Fully Merged'}
-          </button>
+          </div>
         </div>
+
+        {mergeProgress && (
+          <div className="pt-3 border-t border-slate-100 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="inline-flex items-center gap-2 font-semibold text-emerald-900">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-700" />
+                <span>
+                  Merging batch {mergeProgress.chunkIndex} of {mergeProgress.totalChunks}...
+                </span>
+              </div>
+              <div className="font-mono text-[11px] text-slate-600 tabular-nums">
+                {mergeProgress.processed.toLocaleString()} / {mergeProgress.total.toLocaleString()}{' '}
+                processed · {mergeProgress.mergedTotal.toLocaleString()} merged ·{' '}
+                {mergeProgress.skippedTotal.toLocaleString()} skipped
+                {mergeProgress.failedTotal > 0
+                  ? ` · ${mergeProgress.failedTotal.toLocaleString()} failed`
+                  : ''}{' '}
+                ({progressPct}%)
+              </div>
+            </div>
+            <div className="w-full h-2.5 rounded-full bg-slate-100 overflow-hidden">
+              <div
+                className="h-full bg-emerald-700 transition-all duration-300"
+                style={{ width: `${progressPct}%` }}
+              />
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Paginated Official List Table */}
@@ -809,6 +1087,34 @@ export const OfficialDelegateMergePanel: React.FC<Props> = ({
               className="w-full flex-1 border-0 bg-slate-100"
             />
           </div>
+        </div>
+      )}
+
+      {/* Floating Feedback Toast (always visible even when scrolled down table) */}
+      {feedback && (
+        <div
+          className={`fixed bottom-16 lg:bottom-6 left-4 right-4 sm:left-auto sm:right-6 z-40 sm:max-w-md flex items-start justify-between gap-3 px-4 py-3 rounded-xl shadow-2xl border text-xs font-medium ${
+            feedback.type === 'success'
+              ? 'bg-[#042411] border-amber-400/70 text-emerald-50'
+              : 'bg-red-950 border-red-500/70 text-red-100'
+          }`}
+        >
+          <div className="flex items-start gap-2 min-w-0">
+            {feedback.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 text-red-300 shrink-0 mt-0.5" />
+            )}
+            <span className="leading-snug">{feedback.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            aria-label="Dismiss notification"
+            className="p-0.5 rounded hover:bg-white/10 shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
     </div>

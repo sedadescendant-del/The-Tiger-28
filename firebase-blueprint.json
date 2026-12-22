@@ -580,6 +580,57 @@
         }
       },
       "required": ["campaignName", "flagBearerName", "slogan", "fundraisingGoal", "defaultCurrency", "autoExportLogThreshold", "requireBiometricForSensitive", "requireBiometricUnlock", "updatedBy", "updatedAt"]
+    },
+    "IemocMember": {
+      "title": "IemocMember",
+      "description": "National Delegate committee member entry (name and role) grouped by section, starting with IEMOC MEMBERS.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "campaignId": {
+          "type": "string",
+          "enum": ["ak28"]
+        },
+        "section": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "region": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "campaignId", "section", "fullName", "role", "ownerId", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -626,6 +677,10 @@
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/CampaignSettings" },
       "description": "System-wide campaign configuration managed by Super Admin."
+    },
+    "/iemocMembers/{memberId}": {
+      "schema": { "$ref": "#/entities/IemocMember" },
+      "description": "National Delegate committee members (name and role) organized by section."
     }
   }
 }

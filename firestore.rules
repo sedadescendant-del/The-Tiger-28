@@ -231,6 +231,20 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidIemocMember(data) {
+      return data.keys().hasAll(['id', 'campaignId', 'section', 'fullName', 'role', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'campaignId', 'section', 'region', 'fullName', 'role', 'ownerId', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.campaignId == 'ak28'
+        && data.section is string && data.section.size() >= 1 && data.section.size() <= 80
+        && (!('region' in data) || (data.region is string && data.region.size() >= 1 && data.region.size() <= 80))
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120
+        && data.role is string && data.role.size() >= 2 && data.role.size() <= 120
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // ---------------------------------------------------------
     // Collection Match Blocks
     // ---------------------------------------------------------
@@ -463,6 +477,30 @@ service cloud.firestore {
         && incoming().updatedBy == request.auth.uid
         && incoming().updatedAt == request.time;
       allow delete: if false;
+    }
+
+    // National Delegate Committee Members (IEMOC MEMBERS & future sections)
+    match /iemocMembers/{memberId} {
+      allow get: if isValidId(memberId) && isSignedIn() && existing().campaignId == 'ak28';
+      allow list: if isSignedIn() && resource.data.campaignId == 'ak28';
+      allow create: if isValidId(memberId) && isSignedIn() && isValidIemocMember(incoming())
+        && incoming().id == memberId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(memberId) && isSignedIn() && isValidIemocMember(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'role', 'section', 'region', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(memberId) && isSignedIn() && (isAdmin() || existing().ownerId == request.auth.uid);
     }
   }
 }

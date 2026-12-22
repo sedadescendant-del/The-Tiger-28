@@ -587,7 +587,7 @@ export const CORE_DELEGATE_TUPLES: DelegateTuple[] = [
   [13, 'Western', 'Western Rural', 'FTC Jui', 'Ibrahim Sonnie', 'Student Delegate (FTC Jui)', 41],
   [13, 'Western', 'Western Area', 'Theological College', 'Mohamed Sheku', 'Student Delegate', 41],
   [13, 'Western', 'Western Area', 'College of Business Studies', 'Varlee Kanteh', 'Student Delegate (CBS)', 41],
-  [13, 'North East', 'Bombali', 'UNIMTECH', 'Mary Fayombo', 'Student Delegate (UNIMTECH)', 41],
+  [13, 'Western', 'East Urban', 'UNIMTECH', 'Mary Fayombo', 'Student Delegate (UNIMTECH)', 41],
   [13, 'Eastern', 'Kenema', 'ETU Kenema', 'Rashid I. Fefegula', 'Student Delegate (ETU Kenema)', 41],
   [13, 'Southern', 'Bo', 'Njala University Bo Campus', 'Yannah Kargbo', 'Student Delegate (Njala Bo)', 41],
   [13, 'North East', 'Tonkolili', 'Central University Mile 91', 'Ibrahim Jalloh', 'Student Delegate (Central Univ)', 41],

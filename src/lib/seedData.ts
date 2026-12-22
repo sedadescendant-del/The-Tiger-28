@@ -293,6 +293,23 @@ export const SEED_TERRITORIES: Omit<TerritoryUnit, 'createdBy' | 'createdAt' | '
   },
 ];
 
+export async function seedTerritoriesOnly(adminUid: string): Promise<void> {
+  const batch = writeBatch(db);
+  for (const t of SEED_TERRITORIES) {
+    batch.set(doc(db, 'territories', t.id), {
+      ...t,
+      createdBy: adminUid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'seed_territories_batch');
+  }
+}
+
 export async function seedInitialCampaignData(adminUid: string, adminName: string): Promise<void> {
   const batch = writeBatch(db);
 

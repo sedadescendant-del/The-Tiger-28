@@ -177,74 +177,32 @@ export async function removeDelegate(id: string): Promise<void> {
   }
 }
 
-export async function batchMergeOfficialDelegates(params: {
-  entries: OfficialDelegateEntry[];
-  territories: TerritoryUnit[];
-  existingDelegates: DelegateRecord[];
+const SAFE_BATCH_MAX_DELEGATES = 3;
+
+function buildDelegatePayload(params: {
+  entry: OfficialDelegateEntry;
+  resolved: NonNullable<ReturnType<typeof resolveTerritoryForOfficialEntry>>;
   mergeSettings: DelegateMergeSettings;
   ownerId: string;
-  viewerIds: string[];
-  defaultPictureUrl: string;
-}): Promise<{
-  mergedCount: number;
-  skippedCount: number;
-  mergedIds: string[];
-  contacts: Record<string, { telephone: string; address: string }>;
-}> {
-  const capped = params.entries.slice(0, Math.min(25, Math.max(1, params.mergeSettings.batchMergeSize)));
-  const rosterIds = new Set(params.existingDelegates.map((d) => d.id));
-  const rosterMatchMap = buildRosterMatchMap(
-    params.existingDelegates,
-    params.mergeSettings.stripHonorifics
+  viewerList: string[];
+  safePicture: string;
+}) {
+  const { entry, resolved, mergeSettings, ownerId, viewerList, safePicture } = params;
+  const safeName = entry.fullName.trim().slice(0, FIELD_LIMITS.NAME_MAX);
+  const rawPos = mergeSettings.preferDocumentPosition ? entry.position.trim() : entry.category;
+  const safePosition = (rawPos.length >= 2 ? rawPos : 'Official Delegate').slice(
+    0,
+    FIELD_LIMITS.POSITION_MAX
   );
-  const safePicture =
-    params.defaultPictureUrl.length > FIELD_LIMITS.PICTURE_MAX
-      ? '/src/assets/images/delegate_portrait_1_1795948656857.jpg'
-      : params.defaultPictureUrl;
-  const viewerList = Array.from(new Set([params.ownerId, ...params.viewerIds])).slice(0, 10);
+  const telephone = 'Pending (+232)';
+  const rawAddress = `${entry.district} — 14th NDC p.${entry.page}`.slice(
+    0,
+    FIELD_LIMITS.ADDRESS_MAX
+  );
+  const address = rawAddress.length >= 3 ? rawAddress : 'Sierra Leone';
 
-  const batch = writeBatch(db);
-  const mergedIds: string[] = [];
-  const contacts: Record<string, { telephone: string; address: string }> = {};
-  const seenKeys = new Set<string>();
-  let skippedCount = 0;
-
-  for (const entry of capped) {
-    const normKey = normalizeDelegateName(entry.fullName, params.mergeSettings.stripHonorifics);
-    if (
-      rosterIds.has(entry.id) ||
-      (normKey && rosterMatchMap[normKey]) ||
-      (normKey && seenKeys.has(normKey))
-    ) {
-      skippedCount += 1;
-      continue;
-    }
-
-    const resolved = resolveTerritoryForOfficialEntry(entry, params.territories);
-    if (!resolved) {
-      continue;
-    }
-
-    if (normKey) seenKeys.add(normKey);
-
-    const safeName = entry.fullName.trim().slice(0, FIELD_LIMITS.NAME_MAX);
-    const rawPos = params.mergeSettings.preferDocumentPosition
-      ? entry.position.trim()
-      : entry.category;
-    const safePosition = (rawPos.length >= 2 ? rawPos : 'Official Delegate').slice(
-      0,
-      FIELD_LIMITS.POSITION_MAX
-    );
-    const telephone = 'Pending (+232)';
-    const address = `${entry.district} — 14th NDC p.${entry.page}`.slice(
-      0,
-      FIELD_LIMITS.ADDRESS_MAX
-    );
-
-    const delegateRef = doc(db, 'delegates', entry.id);
-    const contactRef = doc(db, 'delegates', entry.id, 'private', 'contact');
-
-    batch.set(delegateRef, {
+  return {
+    delegateData: {
       id: entry.id,
       campaignId: 'ak28',
       fullName: safeName,
@@ -259,40 +217,313 @@ export async function batchMergeOfficialDelegates(params: {
       territoryPath: resolved.territoryPath.slice(0, 300),
       lat: resolved.lat,
       lng: resolved.lng,
-      status: params.mergeSettings.defaultMergeStatus,
-      ownerId: params.ownerId,
+      status: mergeSettings.defaultMergeStatus,
+      ownerId,
       viewerIds: viewerList,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
-
-    batch.set(contactRef, {
+    },
+    contactData: {
       delegateId: entry.id,
-      ownerId: params.ownerId,
+      ownerId,
       telephone,
-      address: address.length >= 3 ? address : 'Sierra Leone',
+      address,
       updatedAt: serverTimestamp(),
+    },
+    contactCacheEntry: { telephone, address },
+  };
+}
+
+function isFatalQuotaOrAuthError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /quota|resource-exhausted|unauthenticated|network-request-failed|unavailable/i.test(msg);
+}
+
+export async function batchMergeOfficialDelegates(params: {
+  entries: OfficialDelegateEntry[];
+  territories: TerritoryUnit[];
+  existingDelegates: DelegateRecord[];
+  mergeSettings: DelegateMergeSettings;
+  ownerId: string;
+  viewerIds: string[];
+  defaultPictureUrl: string;
+  batchLimit?: number;
+  preSeenKeys?: Set<string>;
+  preSeenIds?: Set<string>;
+}): Promise<{
+  mergedCount: number;
+  skippedCount: number;
+  failedCount: number;
+  mergedIds: string[];
+  mergedKeys: string[];
+  contacts: Record<string, { telephone: string; address: string }>;
+  lastError?: string;
+}> {
+  const maxAllowed = Math.min(
+    50,
+    Math.max(1, params.batchLimit ?? params.mergeSettings.batchMergeSize)
+  );
+  const capped = params.entries.slice(0, maxAllowed);
+  const rosterIds = new Set(params.existingDelegates.map((d) => d.id));
+  const rosterMatchMap = buildRosterMatchMap(
+    params.existingDelegates,
+    params.mergeSettings.stripHonorifics
+  );
+  const safePicture =
+    params.defaultPictureUrl.length > FIELD_LIMITS.PICTURE_MAX
+      ? '/src/assets/images/delegate_portrait_1_1795948656857.jpg'
+      : params.defaultPictureUrl;
+  const viewerList = Array.from(new Set([params.ownerId, ...params.viewerIds])).slice(0, 10);
+
+  const seenKeys = new Set<string>(params.preSeenKeys || []);
+  const seenIds = new Set<string>(params.preSeenIds || []);
+
+  const candidates: Array<{
+    entry: OfficialDelegateEntry;
+    normKey: string;
+    payload: ReturnType<typeof buildDelegatePayload>;
+  }> = [];
+  let skippedCount = 0;
+
+  for (const entry of capped) {
+    const normKey = normalizeDelegateName(entry.fullName, params.mergeSettings.stripHonorifics);
+    if (
+      rosterIds.has(entry.id) ||
+      seenIds.has(entry.id) ||
+      (normKey && rosterMatchMap[normKey]) ||
+      (normKey && seenKeys.has(normKey))
+    ) {
+      skippedCount += 1;
+      continue;
+    }
+
+    const resolved = resolveTerritoryForOfficialEntry(entry, params.territories);
+    if (!resolved) {
+      skippedCount += 1;
+      continue;
+    }
+
+    seenIds.add(entry.id);
+    if (normKey) seenKeys.add(normKey);
+
+    candidates.push({
+      entry,
+      normKey,
+      payload: buildDelegatePayload({
+        entry,
+        resolved,
+        mergeSettings: params.mergeSettings,
+        ownerId: params.ownerId,
+        viewerList,
+        safePicture,
+      }),
+    });
+  }
+
+  if (candidates.length === 0) {
+    return {
+      mergedCount: 0,
+      skippedCount,
+      failedCount: 0,
+      mergedIds: [],
+      mergedKeys: [],
+      contacts: {},
+    };
+  }
+
+  const mergedIds: string[] = [];
+  const mergedKeys: string[] = [];
+  const contacts: Record<string, { telephone: string; address: string }> = {};
+  let failedCount = 0;
+  let lastError: string | undefined;
+
+  // Commit in atomic sub-batches of <= 3 delegates (<= 6 docs, <= 15 rule lookups)
+  // so we never hit Firestore's 20 get()/exists()/existsAfter() calls per writeBatch limit.
+  for (let i = 0; i < candidates.length; i += SAFE_BATCH_MAX_DELEGATES) {
+    const subChunk = candidates.slice(i, i + SAFE_BATCH_MAX_DELEGATES);
+
+    // For a single entry, check if the document already exists first so we skip cleanly
+    // instead of failing immutable createdAt rules on update.
+    if (subChunk.length === 1) {
+      const item = subChunk[0];
+      const delegateRef = doc(db, 'delegates', item.entry.id);
+      const contactRef = doc(db, 'delegates', item.entry.id, 'private', 'contact');
+      try {
+        const existingSnap = await getDoc(delegateRef);
+        if (existingSnap.exists()) {
+          skippedCount += 1;
+          continue;
+        }
+        const batch = writeBatch(db);
+        batch.set(delegateRef, item.payload.delegateData);
+        batch.set(contactRef, item.payload.contactData);
+        await batch.commit();
+
+        mergedIds.push(item.entry.id);
+        if (item.normKey) mergedKeys.push(item.normKey);
+        contacts[item.entry.id] = item.payload.contactCacheEntry;
+      } catch (err) {
+        if (isFatalQuotaOrAuthError(err)) {
+          handleFirestoreError(err, OperationType.WRITE, `delegates/${item.entry.id}`);
+        }
+        failedCount += 1;
+        lastError = err instanceof Error ? err.message : String(err);
+      }
+      continue;
+    }
+
+    const batch = writeBatch(db);
+    for (const item of subChunk) {
+      batch.set(doc(db, 'delegates', item.entry.id), item.payload.delegateData);
+      batch.set(doc(db, 'delegates', item.entry.id, 'private', 'contact'), item.payload.contactData);
+    }
+
+    try {
+      await batch.commit();
+      for (const item of subChunk) {
+        mergedIds.push(item.entry.id);
+        if (item.normKey) mergedKeys.push(item.normKey);
+        contacts[item.entry.id] = item.payload.contactCacheEntry;
+      }
+    } catch (err) {
+      if (isFatalQuotaOrAuthError(err)) {
+        handleFirestoreError(err, OperationType.WRITE, 'delegates_batch_merge');
+      }
+      // Sub-batch failed (likely one conflicting/existing doc or rule error):
+      // retry each delegate individually so valid entries still merge cleanly.
+      for (const item of subChunk) {
+        const delegateRef = doc(db, 'delegates', item.entry.id);
+        const contactRef = doc(db, 'delegates', item.entry.id, 'private', 'contact');
+        try {
+          const existingSnap = await getDoc(delegateRef);
+          if (existingSnap.exists()) {
+            skippedCount += 1;
+            continue;
+          }
+          const singleBatch = writeBatch(db);
+          singleBatch.set(delegateRef, item.payload.delegateData);
+          singleBatch.set(contactRef, item.payload.contactData);
+          await singleBatch.commit();
+
+          mergedIds.push(item.entry.id);
+          if (item.normKey) mergedKeys.push(item.normKey);
+          contacts[item.entry.id] = item.payload.contactCacheEntry;
+        } catch (singleErr) {
+          if (isFatalQuotaOrAuthError(singleErr)) {
+            handleFirestoreError(singleErr, OperationType.WRITE, `delegates/${item.entry.id}`);
+          }
+          failedCount += 1;
+          lastError = singleErr instanceof Error ? singleErr.message : String(singleErr);
+        }
+      }
+    }
+  }
+
+  // If every single candidate failed without a fatal quota/auth error, surface the error clearly.
+  if (mergedIds.length === 0 && failedCount > 0 && lastError) {
+    handleFirestoreError(new Error(lastError), OperationType.WRITE, 'delegates_batch_merge');
+  }
+
+  return {
+    mergedCount: mergedIds.length,
+    skippedCount,
+    failedCount,
+    mergedIds,
+    mergedKeys,
+    contacts,
+    lastError,
+  };
+}
+
+export interface MergeAllProgress {
+  processed: number;
+  total: number;
+  mergedTotal: number;
+  skippedTotal: number;
+  failedTotal: number;
+  chunkIndex: number;
+  totalChunks: number;
+}
+
+export async function mergeAllOfficialDelegates(params: {
+  entries: OfficialDelegateEntry[];
+  territories: TerritoryUnit[];
+  existingDelegates: DelegateRecord[];
+  mergeSettings: DelegateMergeSettings;
+  ownerId: string;
+  viewerIds: string[];
+  defaultPictureUrl: string;
+  chunkSize?: number;
+  shouldStop?: () => boolean;
+  onProgress?: (
+    progress: MergeAllProgress,
+    chunkContacts: Record<string, { telephone: string; address: string }>
+  ) => void;
+}): Promise<{
+  mergedTotal: number;
+  skippedTotal: number;
+  failedTotal: number;
+  processed: number;
+  total: number;
+  cancelled: boolean;
+}> {
+  const chunkSize = Math.min(12, Math.max(SAFE_BATCH_MAX_DELEGATES, params.chunkSize ?? 6));
+  const total = params.entries.length;
+  const totalChunks = Math.max(1, Math.ceil(total / chunkSize));
+
+  const seenKeys = new Set<string>();
+  const seenIds = new Set<string>();
+  let mergedTotal = 0;
+  let skippedTotal = 0;
+  let failedTotal = 0;
+  let processed = 0;
+  let cancelled = false;
+
+  for (let i = 0; i < total; i += chunkSize) {
+    if (params.shouldStop?.()) {
+      cancelled = true;
+      break;
+    }
+
+    const chunkIndex = Math.floor(i / chunkSize) + 1;
+    const chunk = params.entries.slice(i, i + chunkSize);
+
+    const res = await batchMergeOfficialDelegates({
+      entries: chunk,
+      territories: params.territories,
+      existingDelegates: params.existingDelegates,
+      mergeSettings: params.mergeSettings,
+      ownerId: params.ownerId,
+      viewerIds: params.viewerIds,
+      defaultPictureUrl: params.defaultPictureUrl,
+      batchLimit: chunk.length,
+      preSeenKeys: seenKeys,
+      preSeenIds: seenIds,
     });
 
-    mergedIds.push(entry.id);
-    contacts[entry.id] = { telephone, address };
+    for (const id of res.mergedIds) seenIds.add(id);
+    for (const key of res.mergedKeys) seenKeys.add(key);
+
+    mergedTotal += res.mergedCount;
+    skippedTotal += res.skippedCount;
+    failedTotal += res.failedCount;
+    processed += chunk.length;
+
+    params.onProgress?.(
+      {
+        processed,
+        total,
+        mergedTotal,
+        skippedTotal,
+        failedTotal,
+        chunkIndex,
+        totalChunks,
+      },
+      res.contacts
+    );
   }
 
-  if (mergedIds.length === 0) {
-    return { mergedCount: 0, skippedCount, mergedIds: [], contacts: {} };
-  }
-
-  try {
-    await batch.commit();
-    return {
-      mergedCount: mergedIds.length,
-      skippedCount,
-      mergedIds,
-      contacts,
-    };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'delegates_batch_merge');
-  }
+  return { mergedTotal, skippedTotal, failedTotal, processed, total, cancelled };
 }
 
 export async function fetchDelegatePrivateContact(

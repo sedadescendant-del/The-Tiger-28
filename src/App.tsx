@@ -1110,7 +1110,7 @@ function CampaignAppShell() {
 
         {/* Main Viewport */}
         <main className="flex-1 min-w-0 space-y-6">
-          {activeTab !== 'admin' && (
+          {activeTab !== 'admin' && activeTab !== 'delegates' && (
             <TerritoryCascadeFilter
               territories={territories}
               filter={territoryFilter}

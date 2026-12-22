@@ -126,6 +126,103 @@ export function buildRosterMatchMap(
   return map;
 }
 
+const SIERRA_LEONE_REGION_COORDS: Record<string, { lat: number; lng: number }> = {
+  western: { lat: 8.4657, lng: -13.2317 },
+  eastern: { lat: 7.8767, lng: -11.1875 },
+  southern: { lat: 7.9647, lng: -11.7383 },
+  'north east': { lat: 8.8861, lng: -12.0442 },
+  'north west': { lat: 8.766, lng: -12.787 },
+  national: { lat: 8.4856, lng: -13.2932 }, // Bintumani Conference Center, Freetown
+  diaspora: { lat: 8.4822, lng: -13.2896 }, // Diaspora Liaison Hub, Aberdeen/Freetown
+};
+
+const SIERRA_LEONE_DISTRICT_COORDS: Record<string, { lat: number; lng: number }> = {
+  // Eastern Province
+  kailahun: { lat: 8.2789, lng: -10.573 },
+  kenema: { lat: 7.8767, lng: -11.1875 },
+  kono: { lat: 8.6439, lng: -10.9714 }, // Koidu City
+  eastern: { lat: 7.8767, lng: -11.1875 },
+  // Southern Province
+  bo: { lat: 7.9647, lng: -11.7383 },
+  bonthe: { lat: 7.5264, lng: -12.505 },
+  moyamba: { lat: 8.159, lng: -12.4317 },
+  pujehun: { lat: 7.3581, lng: -11.7208 },
+  southern: { lat: 7.9647, lng: -11.7383 },
+  // North East Province
+  bombali: { lat: 8.8861, lng: -12.0442 }, // Makeni
+  tonkolili: { lat: 8.7231, lng: -11.9488 }, // Magburaka
+  koinadugu: { lat: 9.5889, lng: -11.5526 }, // Kabala
+  falaba: { lat: 9.8396, lng: -11.3396 }, // Mongo / Falaba
+  'north east': { lat: 8.8861, lng: -12.0442 },
+  // North West Province
+  'port loko': { lat: 8.766, lng: -12.787 },
+  kambia: { lat: 9.125, lng: -12.9182 },
+  karene: { lat: 9.1365, lng: -12.5705 }, // Kamakwie
+  'north west': { lat: 8.766, lng: -12.787 },
+  // Western Area
+  'western area': { lat: 8.4657, lng: -13.2317 },
+  'western urban': { lat: 8.484, lng: -13.2344 },
+  'west urban': { lat: 8.4682, lng: -13.2688 },
+  'east urban': { lat: 8.4741, lng: -13.1924 },
+  central: { lat: 8.4871, lng: -13.2356 },
+  'central west': { lat: 8.4793, lng: -13.2498 },
+  'western rural': { lat: 8.3389, lng: -13.0709 }, // Waterloo
+  'east rural': { lat: 8.3612, lng: -13.1051 }, // Hastings / Jui
+  // National & Diaspora hubs (kept in Freetown so Victory Map stays focused on Sierra Leone)
+  national: { lat: 8.4856, lng: -13.2932 },
+  'north america': { lat: 8.4822, lng: -13.2896 },
+  'uk & ireland': { lat: 8.4812, lng: -13.2874 },
+  canada: { lat: 8.4801, lng: -13.2856 },
+  france: { lat: 8.4792, lng: -13.2842 },
+  turkey: { lat: 8.4781, lng: -13.2828 },
+  holland: { lat: 8.477, lng: -13.2815 },
+  australia: { lat: 8.4759, lng: -13.2802 },
+  liberia: { lat: 8.4748, lng: -13.279 },
+  gambia: { lat: 8.4737, lng: -13.2778 },
+  guinea: { lat: 8.4726, lng: -13.2766 },
+  ghana: { lat: 8.4715, lng: -13.2754 },
+};
+
+function deterministicCoordinateOffset(seed: string, spreadDegrees = 0.011): {
+  dLat: number;
+  dLng: number;
+} {
+  let h1 = 2166136261;
+  let h2 = 16777619;
+  for (let i = 0; i < seed.length; i += 1) {
+    const ch = seed.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 16777619);
+    h2 ^= ch * (i + 3);
+    h2 = Math.imul(h2, 2246822507);
+  }
+  const n1 = ((h1 >>> 0) % 1000) / 1000 - 0.5;
+  const n2 = ((h2 >>> 0) % 1000) / 1000 - 0.5;
+  return {
+    dLat: n1 * spreadDegrees * 2,
+    dLng: n2 * spreadDegrees * 2,
+  };
+}
+
+export function getOfficialDistrictCoordinates(
+  entry: Pick<OfficialDelegateEntry, 'id' | 'region' | 'district'>
+): { lat: number; lng: number } {
+  const dKey = entry.district.toLowerCase().trim();
+  const rKey = entry.region.toLowerCase().trim();
+  const base =
+    SIERRA_LEONE_DISTRICT_COORDS[dKey] ||
+    SIERRA_LEONE_REGION_COORDS[rKey] ||
+    SIERRA_LEONE_REGION_COORDS.western;
+  const { dLat, dLng } = deterministicCoordinateOffset(
+    entry.id,
+    rKey === 'diaspora' || rKey === 'national' ? 0.004 : 0.012
+  );
+  return {
+    lat: Number((base.lat + dLat).toFixed(5)),
+    lng: Number((base.lng + dLng).toFixed(5)),
+  };
+}
+
 export interface ResolvedTerritoryPath {
   regionId: string;
   districtId: string;
@@ -145,6 +242,7 @@ export function resolveTerritoryForOfficialEntry(
   if (regions.length === 0) return null;
 
   const regionKeyword = entry.region.toLowerCase();
+  const westernRegion = regions.find((r) => r.name.toLowerCase().includes('western'));
   const matchedRegion =
     regions.find((r) => {
       const rn = r.name.toLowerCase();
@@ -152,36 +250,51 @@ export function resolveTerritoryForOfficialEntry(
       if (regionKeyword.includes('north')) return rn.includes('northern');
       if (regionKeyword.includes('south')) return rn.includes('southern');
       if (regionKeyword.includes('east')) return rn.includes('eastern');
+      if (regionKeyword.includes('national') || regionKeyword.includes('diaspora')) {
+        return rn.includes('western');
+      }
       return false;
-    }) || regions[0];
+    }) ||
+    westernRegion ||
+    regions[0];
 
-  const districts = territories.filter(
+  const regionDistricts = territories.filter(
     (t) => t.level === 'district' && t.regionId === matchedRegion.id
   );
   const districtKeyword = entry.district.toLowerCase();
   const matchedDistrict =
-    districts.find((d) => {
+    regionDistricts.find((d) => {
       const dn = d.name.toLowerCase();
       if (districtKeyword.includes('rural')) return dn.includes('rural');
-      if (districtKeyword.includes('urban') || districtKeyword.includes('central')) {
+      if (
+        districtKeyword.includes('urban') ||
+        districtKeyword.includes('central') ||
+        districtKeyword.includes('national')
+      ) {
         return dn.includes('urban');
       }
       return dn.includes(districtKeyword);
     }) ||
-    districts[0] ||
+    regionDistricts[0] ||
     territories.find((t) => t.level === 'district');
 
   if (!matchedDistrict) return null;
 
-  const constituents = territories.filter(
+  const districtConstituents = territories.filter(
     (t) => t.level === 'constituent' && t.districtId === matchedDistrict.id
+  );
+  const regionConstituents = territories.filter(
+    (t) => t.level === 'constituent' && t.regionId === matchedRegion.id
   );
   const conMatchNum = entry.constituency.match(/\d+/);
   const matchedConstituent =
     (conMatchNum
-      ? constituents.find((c) => c.code.includes(conMatchNum[0]) || c.name.includes(conMatchNum[0]))
+      ? districtConstituents.find(
+          (c) => c.code.includes(conMatchNum[0]) || c.name.includes(conMatchNum[0])
+        )
       : undefined) ||
-    constituents[0] ||
+    districtConstituents[0] ||
+    regionConstituents[0] ||
     territories.find((t) => t.level === 'constituent');
 
   if (!matchedConstituent) return null;
@@ -189,16 +302,20 @@ export function resolveTerritoryForOfficialEntry(
   const matchedSection =
     territories.find(
       (t) => t.level === 'section' && t.constituentId === matchedConstituent.id
-    ) || territories.find((t) => t.level === 'section');
+    ) ||
+    territories.find((t) => t.level === 'section' && t.regionId === matchedRegion.id) ||
+    territories.find((t) => t.level === 'section');
 
   if (!matchedSection) return null;
 
   const matchedZone =
     territories.find((t) => t.level === 'zone' && t.sectionId === matchedSection.id) ||
+    territories.find((t) => t.level === 'zone' && t.regionId === matchedRegion.id) ||
     territories.find((t) => t.level === 'zone');
 
   if (!matchedZone) return null;
 
+  const coords = getOfficialDistrictCoordinates(entry);
   const territoryPath = `${entry.region} / ${entry.district} / ${entry.constituency} (${entry.category} · p.${entry.page})`;
 
   return {
@@ -208,7 +325,7 @@ export function resolveTerritoryForOfficialEntry(
     sectionId: matchedSection.id,
     zoneId: matchedZone.id,
     territoryPath: territoryPath.slice(0, 300),
-    lat: matchedZone.lat,
-    lng: matchedZone.lng,
+    lat: coords.lat,
+    lng: coords.lng,
   };
 }
