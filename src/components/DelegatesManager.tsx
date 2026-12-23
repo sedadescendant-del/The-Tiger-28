@@ -44,6 +44,8 @@ const DISTRICTS_BY_REGION: Record<string, string[]> = {
     'Central District',
     'West Urban District',
     'East Urban District',
+    'Western Central-West',
+    'Western East-Urban',
   ],
 };
 
@@ -64,6 +66,8 @@ const PARLIAMENT_DISTRICTS = [
   'Pujehun District',
   'Western Rural District',
   'Western Urban District',
+  'Western Central-West',
+  'Western East-Urban',
 ];
 
 const COUNCILLOR_DISTRICTS = [
@@ -84,6 +88,8 @@ const COUNCILLOR_DISTRICTS = [
   'Western Area',
   'Western Rural District',
   'Western Urban District',
+  'Western Central-West',
+  'Western East-Urban',
 ];
 
 const DISTRICT_EXECUTIVE_DISTRICTS = [
@@ -106,6 +112,8 @@ const DISTRICT_EXECUTIVE_DISTRICTS = [
   'Central District',
   'West Urban District',
   'East Urban District',
+  'Western Central-West',
+  'Western East-Urban',
 ];
 
 const DIASPORA_COUNTRIES = [
@@ -150,6 +158,8 @@ const CONSTITUENCIES_BY_DISTRICT: Record<string, string[]> = {
   'East Urban District': makeConstituencyRange(113, 123),
   'Central District': makeConstituencyRange(124, 125),
   'Western Urban District': makeConstituencyRange(126, 132),
+  'Western Central-West': [],
+  'Western East-Urban': [],
 };
 
 const CONSTITUENCY_DISTRICTS = Object.keys(CONSTITUENCIES_BY_DISTRICT);
@@ -198,6 +208,13 @@ interface SectionConfig {
   auditEntity: string;
   emptyMessage: string;
   loadingMessage: string;
+  subSections?: {
+    key: string;
+    label: string;
+    defaultRoleValue: string;
+    isDefaultFallback?: boolean;
+    emptyMessage: string;
+  }[];
 }
 
 const DELEGATE_SECTIONS: SectionConfig[] = [
@@ -294,6 +311,23 @@ const DELEGATE_SECTIONS: SectionConfig[] = [
     emptyMessage:
       'No Members of Parliament added yet. Select a District and enter a New Member above to save.',
     loadingMessage: 'Loading Members of Parliament...',
+    subSections: [
+      {
+        key: 'present',
+        label: 'Present',
+        defaultRoleValue: 'Present',
+        isDefaultFallback: true,
+        emptyMessage:
+          'No Present Members of Parliament added yet. Select a District and enter a New Member above to save.',
+      },
+      {
+        key: 'former',
+        label: 'FORMER/PREVIOUS',
+        defaultRoleValue: 'Former',
+        emptyMessage:
+          'No Former/Previous Members of Parliament added yet. Select a District and enter a New Member above to save.',
+      },
+    ],
   },
   {
     sectionKey: 'COUNCILLOR',
@@ -383,6 +417,26 @@ const DELEGATE_SECTIONS: SectionConfig[] = [
       'No Constituent Delegates added yet. Select a District, enter a Constituent, Name, and Position above to save.',
     loadingMessage: 'Loading Constituent Delegates...',
   },
+  {
+    sectionKey: 'NATIONAL COUNCIL OF ELDERS',
+    title: 'NATIONAL COUNCIL OF ELDERS',
+    idPrefix: 'council_elders',
+    hasRegion: true,
+    regionLabel: 'Region',
+    regionOptions: REGIONAL_EXECUTIVE_REGIONS,
+    nameLabel: 'Name',
+    namePlaceholder: 'Enter elder full name',
+    roleLabel: 'Title',
+    rolePlaceholder: 'Enter title (e.g. Rev., Hon., Elder)',
+    tableNameHeader: 'Name',
+    tableRoleHeader: 'Title',
+    itemSingular: 'elder',
+    itemPlural: 'elders',
+    auditEntity: 'Council of Elders',
+    emptyMessage:
+      'No National Council of Elders members added yet. Select a Region, then enter a Name and Title above to save.',
+    loadingMessage: 'Loading National Council of Elders...',
+  },
 ];
 
 interface Props {
@@ -437,6 +491,8 @@ interface SectionCardProps {
   currentUserUid: string;
   isAdmin: boolean;
   onAudit: (action: string, summary: string) => Promise<void>;
+  embedded?: boolean;
+  subLabel?: string;
 }
 
 const CommitteeSectionCard: React.FC<SectionCardProps> = ({
@@ -447,6 +503,8 @@ const CommitteeSectionCard: React.FC<SectionCardProps> = ({
   currentUserUid,
   isAdmin,
   onAudit,
+  embedded = false,
+  subLabel,
 }) => {
   const defaultRegion = config.regionAsInput ? '' : (config.regionOptions?.[0] ?? '');
   const getDistricts = (reg: string): string[] => {
@@ -772,20 +830,21 @@ const CommitteeSectionCard: React.FC<SectionCardProps> = ({
     (Boolean(config.hasDistrict) && !newDistrict.trim()) ||
     (Boolean(config.hasConstituent) && !newConstituent.trim());
 
-  return (
-    <section className="bg-white text-slate-900 rounded-xl border border-emerald-200 overflow-hidden shadow-sm">
-      <div className="bg-[#042411] text-emerald-50 px-6 py-4 border-b border-emerald-800 flex items-center justify-between gap-4">
-        <h2 className="font-display text-lg font-bold tracking-wide text-amber-300">
-          {config.title}
-        </h2>
-        {!loading && (
-          <span className="text-xs font-medium text-emerald-200/80 whitespace-nowrap shrink-0">
-            {entries.length} {entries.length === 1 ? config.itemSingular : config.itemPlural}
-          </span>
-        )}
-      </div>
-
-      <div className="p-6 sm:p-8 space-y-6">
+  const content = (
+    <>
+      {embedded && subLabel && (
+        <div className="flex items-center justify-between gap-4 pb-3 border-b border-emerald-200/80">
+          <h3 className="font-display text-base font-bold tracking-wide text-[#042411] uppercase">
+            {subLabel}
+          </h3>
+          {!loading && (
+            <span className="text-xs font-medium text-slate-500 whitespace-nowrap shrink-0">
+              {entries.length} {entries.length === 1 ? config.itemSingular : config.itemPlural}
+            </span>
+          )}
+        </div>
+      )}
+      <div className={embedded ? 'space-y-4 pt-4' : 'p-6 sm:p-8 space-y-6'}>
         {/* Add Entry Form */}
         <form
           onSubmit={handleAddEntry}
@@ -1217,6 +1276,26 @@ const CommitteeSectionCard: React.FC<SectionCardProps> = ({
           </div>
         )}
       </div>
+    </>
+  );
+
+  if (embedded) {
+    return <div>{content}</div>;
+  }
+
+  return (
+    <section className="bg-white text-slate-900 rounded-xl border border-emerald-200 overflow-hidden shadow-sm">
+      <div className="bg-[#042411] text-emerald-50 px-6 py-4 border-b border-emerald-800 flex items-center justify-between gap-4">
+        <h2 className="font-display text-lg font-bold tracking-wide text-amber-300">
+          {config.title}
+        </h2>
+        {!loading && (
+          <span className="text-xs font-medium text-emerald-200/80 whitespace-nowrap shrink-0">
+            {entries.length} {entries.length === 1 ? config.itemSingular : config.itemPlural}
+          </span>
+        )}
+      </div>
+      {content}
     </section>
   );
 };
@@ -1301,18 +1380,85 @@ export const DelegatesManager: React.FC<Props> = ({
       </header>
 
       {/* Delegate Committee Sections */}
-      {DELEGATE_SECTIONS.map((config) => (
-        <CommitteeSectionCard
-          key={config.sectionKey}
-          config={config}
-          entries={entriesBySection[config.sectionKey] ?? []}
-          loading={loading}
-          loadError={loadError}
-          currentUserUid={currentUserUid}
-          isAdmin={isAdmin}
-          onAudit={onAudit}
-        />
-      ))}
+      {DELEGATE_SECTIONS.map((config) => {
+        const sectionEntries = entriesBySection[config.sectionKey] ?? [];
+        if (config.subSections && config.subSections.length > 0) {
+          return (
+            <section
+              key={config.sectionKey}
+              className="bg-white text-slate-900 rounded-xl border border-emerald-200 overflow-hidden shadow-sm"
+            >
+              <div className="bg-[#042411] text-emerald-50 px-6 py-4 border-b border-emerald-800 flex items-center justify-between gap-4">
+                <h2 className="font-display text-lg font-bold tracking-wide text-amber-300">
+                  {config.title}
+                </h2>
+                {!loading && (
+                  <span className="text-xs font-medium text-emerald-200/80 whitespace-nowrap shrink-0">
+                    {sectionEntries.length}{' '}
+                    {sectionEntries.length === 1 ? config.itemSingular : config.itemPlural}
+                  </span>
+                )}
+              </div>
+              <div className="p-6 sm:p-8 space-y-8">
+                {config.subSections.map((sub) => {
+                  const subEntries = sectionEntries.filter((entry) => {
+                    const normalizedRole = entry.role.trim().toLowerCase();
+                    if (normalizedRole === sub.defaultRoleValue.toLowerCase()) {
+                      return true;
+                    }
+                    if (sub.isDefaultFallback) {
+                      const matchesOtherSub = config.subSections?.some(
+                        (other) =>
+                          other.key !== sub.key &&
+                          normalizedRole === other.defaultRoleValue.toLowerCase()
+                      );
+                      return !matchesOtherSub;
+                    }
+                    return false;
+                  });
+
+                  const subConfig: SectionConfig = {
+                    ...config,
+                    title: `${config.title} - ${sub.label}`,
+                    idPrefix: `${config.idPrefix}_${sub.key}`,
+                    defaultRoleValue: sub.defaultRoleValue,
+                    emptyMessage: sub.emptyMessage,
+                    subSections: undefined,
+                  };
+
+                  return (
+                    <CommitteeSectionCard
+                      key={`${config.sectionKey}_${sub.key}`}
+                      config={subConfig}
+                      entries={subEntries}
+                      loading={loading}
+                      loadError={loadError}
+                      currentUserUid={currentUserUid}
+                      isAdmin={isAdmin}
+                      onAudit={onAudit}
+                      embedded
+                      subLabel={sub.label}
+                    />
+                  );
+                })}
+              </div>
+            </section>
+          );
+        }
+
+        return (
+          <CommitteeSectionCard
+            key={config.sectionKey}
+            config={config}
+            entries={sectionEntries}
+            loading={loading}
+            loadError={loadError}
+            currentUserUid={currentUserUid}
+            isAdmin={isAdmin}
+            onAudit={onAudit}
+          />
+        );
+      })}
 
       {/* Reserved Space for Additional Sections */}
       <section

@@ -11,7 +11,8 @@ const app = initializeApp(firebaseConfig);
 export const db = initializeFirestore(
   app,
   {
-    experimentalForceLongPolling: true,
+    experimentalAutoDetectLongPolling: true,
+    experimentalLongPollingOptions: { timeoutSeconds: 20 },
     ignoreUndefinedProperties: true,
   },
   firebaseConfig.firestoreDatabaseId
@@ -70,33 +71,63 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-export async function testFirestoreConnection(): Promise<boolean> {
+let connectionTestPromise: Promise<boolean> | null = null;
+
+async function isFirestoreEndpointReachable(): Promise<boolean> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      firebaseConfig.projectId
+    )}/databases/${encodeURIComponent(
+      firebaseConfig.firestoreDatabaseId
+    )}/documents/test/connection?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+    const res = await fetch(url, { method: 'GET', signal: controller.signal });
+    clearTimeout(timer);
+    return res.status === 200 || res.status === 404 || res.status === 403;
+  } catch {
+    return false;
+  }
+}
+
+export function testFirestoreConnection(): Promise<boolean> {
+  if (connectionTestPromise) return connectionTestPromise;
+
   const attempt = async (): Promise<boolean> => {
     await getDocFromServer(doc(db, 'test', 'connection'));
     return true;
   };
 
-  try {
-    return await attempt();
-  } catch (error) {
-    const isOffline =
-      error instanceof Error && error.message.toLowerCase().includes('the client is offline');
-    if (isOffline) {
-      await new Promise((resolve) => setTimeout(resolve, 1500));
-      try {
-        return await attempt();
-      } catch (retryError) {
-        if (
-          retryError instanceof Error &&
-          retryError.message.toLowerCase().includes('the client is offline')
-        ) {
-          console.error('Please check your Firebase configuration.');
+  connectionTestPromise = (async () => {
+    try {
+      return await attempt();
+    } catch (error) {
+      const msg = error instanceof Error ? error.message.toLowerCase() : '';
+      const isOffline = msg.includes('the client is offline') || msg.includes('unavailable');
+      if (isOffline) {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        try {
+          return await attempt();
+        } catch (retryError) {
+          const retryMsg = retryError instanceof Error ? retryError.message.toLowerCase() : '';
+          if (retryMsg.includes('the client is offline')) {
+            const reachable = await isFirestoreEndpointReachable();
+            if (!reachable) {
+              console.error('Please check your Firebase configuration.');
+            } else {
+              console.warn(
+                'Firestore connection probe timed out; backend is reachable and SDK will reconnect automatically.'
+              );
+            }
+          }
+          return false;
         }
-        return false;
       }
+      return false;
     }
-    return false;
-  }
+  })();
+
+  return connectionTestPromise;
 }
 
 export function toIsoString(val: unknown): string {
