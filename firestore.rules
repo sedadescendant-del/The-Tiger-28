@@ -233,12 +233,13 @@ service cloud.firestore {
 
     function isValidIemocMember(data) {
       return data.keys().hasAll(['id', 'campaignId', 'section', 'fullName', 'role', 'ownerId', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'campaignId', 'section', 'region', 'district', 'fullName', 'role', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'campaignId', 'section', 'region', 'district', 'constituent', 'fullName', 'role', 'ownerId', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && data.campaignId == 'ak28'
         && data.section is string && data.section.size() >= 1 && data.section.size() <= 80
         && (!('region' in data) || (data.region is string && data.region.size() >= 1 && data.region.size() <= 80))
         && (!('district' in data) || (data.district is string && data.district.size() >= 1 && data.district.size() <= 80))
+        && (!('constituent' in data) || (data.constituent is string && data.constituent.size() >= 1 && data.constituent.size() <= 80))
         && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120
         && data.role is string && data.role.size() >= 2 && data.role.size() <= 120
         && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
@@ -498,7 +499,7 @@ service cloud.firestore {
           isAdmin()
           || (
             existing().ownerId == request.auth.uid
-            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'role', 'section', 'region', 'district', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'role', 'section', 'region', 'district', 'constituent', 'updatedAt'])
           )
         );
       allow delete: if isValidId(memberId) && isSignedIn() && (isAdmin() || existing().ownerId == request.auth.uid);

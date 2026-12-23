@@ -611,6 +611,11 @@
           "minLength": 1,
           "maxLength": 80
         },
+        "constituent": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
         "fullName": {
           "type": "string",
           "minLength": 2,
