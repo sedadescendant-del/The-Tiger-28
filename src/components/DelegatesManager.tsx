@@ -211,7 +211,8 @@ interface SectionConfig {
   subSections?: {
     key: string;
     label: string;
-    defaultRoleValue: string;
+    sectionKey?: string;
+    defaultRoleValue?: string;
     isDefaultFallback?: boolean;
     emptyMessage: string;
   }[];
@@ -251,6 +252,22 @@ const DELEGATE_SECTIONS: SectionConfig[] = [
     emptyMessage:
       'No National Officers added yet. Enter a name under New Member and their Position above to save.',
     loadingMessage: 'Loading National Officers...',
+    subSections: [
+      {
+        key: 'present',
+        label: 'Present',
+        sectionKey: 'NATIONAL OFFICERS',
+        emptyMessage:
+          'No Present National Officers added yet. Enter a name under New Member and their Position above to save.',
+      },
+      {
+        key: 'former',
+        label: 'Former',
+        sectionKey: 'NATIONAL OFFICERS - FORMER',
+        emptyMessage:
+          'No Former National Officers added yet. Enter a name under New Member and their Position above to save.',
+      },
+    ],
   },
   {
     sectionKey: 'FORMER LEADERS AND DEPUTY LEADERS',
@@ -437,6 +454,44 @@ const DELEGATE_SECTIONS: SectionConfig[] = [
       'No National Council of Elders members added yet. Select a Region, then enter a Name and Title above to save.',
     loadingMessage: 'Loading National Council of Elders...',
   },
+  {
+    sectionKey: 'PARTY ORGANISATIONS EXECUTIVE DELEGATES',
+    title: 'PARTY ORGANISATIONS EXECUTIVE DELEGATES',
+    idPrefix: 'party_org',
+    hasRegion: true,
+    regionAsInput: true,
+    regionLabel: 'Organisational Name',
+    regionPlaceholder: 'Enter organisational name',
+    nameLabel: 'New Member',
+    namePlaceholder: 'Enter member full name',
+    roleLabel: 'Position',
+    rolePlaceholder: 'Enter position (e.g. Chairman, Secretary)',
+    tableNameHeader: 'New Member',
+    tableRoleHeader: 'Position',
+    itemSingular: 'delegate',
+    itemPlural: 'delegates',
+    auditEntity: 'Party Organisation Delegate',
+    emptyMessage:
+      'No Party Organisations Executive Delegates added yet. Enter an Organisational Name, New Member, and Position above to save.',
+    loadingMessage: 'Loading Party Organisations Executive Delegates...',
+  },
+  {
+    sectionKey: 'STUDENT MEMBERSHIP',
+    title: 'STUDENT MEMBERSHIP',
+    idPrefix: 'student_member',
+    nameLabel: 'New Member',
+    namePlaceholder: 'Enter student full name',
+    roleLabel: 'Institution',
+    rolePlaceholder: 'Enter institution name',
+    tableNameHeader: 'New Member',
+    tableRoleHeader: 'Institution',
+    itemSingular: 'member',
+    itemPlural: 'members',
+    auditEntity: 'Student Member',
+    emptyMessage:
+      'No Student Membership entries added yet. Enter a name under New Member and their Institution above to save.',
+    loadingMessage: 'Loading Student Membership...',
+  },
 ];
 
 interface Props {
@@ -579,7 +634,11 @@ const CommitteeSectionCard: React.FC<SectionCardProps> = ({
     const resolvedRole = config.hideRole ? (config.defaultRoleValue ?? 'Member') : newRole.trim();
 
     if (config.hasRegion && !trimmedRegion) {
-      setFeedback({ type: 'error', message: 'Please select a region.' });
+      const label = (config.regionLabel ?? 'region').toLowerCase();
+      setFeedback({
+        type: 'error',
+        message: config.regionAsInput ? `Please enter a valid ${label}.` : `Please select a ${label}.`,
+      });
       return;
     }
     if (config.hasDistrict && !trimmedDistrict) {
@@ -711,7 +770,13 @@ const CommitteeSectionCard: React.FC<SectionCardProps> = ({
       : editRole.trim();
 
     if (config.hasRegion && !trimmedRegion) {
-      setFeedback({ type: 'error', message: 'Please select a valid region.' });
+      const label = (config.regionLabel ?? 'region').toLowerCase();
+      setFeedback({
+        type: 'error',
+        message: config.regionAsInput
+          ? `Please enter a valid ${label}.`
+          : `Please select a valid ${label}.`,
+      });
       return;
     }
     if (config.hasDistrict && !trimmedDistrict) {
@@ -865,7 +930,7 @@ const CommitteeSectionCard: React.FC<SectionCardProps> = ({
                       <input
                         id={regionInputId}
                         type="text"
-                        list={regionListId}
+                        list={config.regionOptions?.length ? regionListId : undefined}
                         value={newRegion}
                         onChange={(e) => handleRegionChange(e.target.value)}
                         placeholder={config.regionPlaceholder ?? 'Select or type country'}
@@ -873,11 +938,13 @@ const CommitteeSectionCard: React.FC<SectionCardProps> = ({
                         required
                         className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#042411] focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
                       />
-                      <datalist id={regionListId}>
-                        {(config.regionOptions ?? []).map((reg) => (
-                          <option key={reg} value={reg} />
-                        ))}
-                      </datalist>
+                      {config.regionOptions && config.regionOptions.length > 0 && (
+                        <datalist id={regionListId}>
+                          {config.regionOptions.map((reg) => (
+                            <option key={reg} value={reg} />
+                          ))}
+                        </datalist>
+                      )}
                     </>
                   ) : (
                     <select
@@ -1085,7 +1152,7 @@ const CommitteeSectionCard: React.FC<SectionCardProps> = ({
                             config.regionAsInput ? (
                               <input
                                 type="text"
-                                list={regionListId}
+                                list={config.regionOptions?.length ? regionListId : undefined}
                                 value={editRegion}
                                 onChange={(e) => handleEditRegionChange(e.target.value)}
                                 maxLength={80}
@@ -1361,6 +1428,13 @@ export const DelegatesManager: React.FC<Props> = ({
     const grouped: Record<string, CommitteeEntryRecord[]> = {};
     for (const sec of DELEGATE_SECTIONS) {
       grouped[sec.sectionKey] = [];
+      if (sec.subSections) {
+        for (const sub of sec.subSections) {
+          if (sub.sectionKey) {
+            grouped[sub.sectionKey] = [];
+          }
+        }
+      }
     }
     for (const item of entries) {
       if (grouped[item.section]) {
@@ -1383,6 +1457,17 @@ export const DelegatesManager: React.FC<Props> = ({
       {DELEGATE_SECTIONS.map((config) => {
         const sectionEntries = entriesBySection[config.sectionKey] ?? [];
         if (config.subSections && config.subSections.length > 0) {
+          const allSectionKeys = new Set<string>([config.sectionKey]);
+          for (const sub of config.subSections) {
+            if (sub.sectionKey) {
+              allSectionKeys.add(sub.sectionKey);
+            }
+          }
+          const totalSectionCount = Array.from(allSectionKeys).reduce(
+            (sum, key) => sum + (entriesBySection[key]?.length ?? 0),
+            0
+          );
+
           return (
             <section
               key={config.sectionKey}
@@ -1394,34 +1479,39 @@ export const DelegatesManager: React.FC<Props> = ({
                 </h2>
                 {!loading && (
                   <span className="text-xs font-medium text-emerald-200/80 whitespace-nowrap shrink-0">
-                    {sectionEntries.length}{' '}
-                    {sectionEntries.length === 1 ? config.itemSingular : config.itemPlural}
+                    {totalSectionCount}{' '}
+                    {totalSectionCount === 1 ? config.itemSingular : config.itemPlural}
                   </span>
                 )}
               </div>
               <div className="p-6 sm:p-8 space-y-8">
                 {config.subSections.map((sub) => {
-                  const subEntries = sectionEntries.filter((entry) => {
-                    const normalizedRole = entry.role.trim().toLowerCase();
-                    if (normalizedRole === sub.defaultRoleValue.toLowerCase()) {
-                      return true;
-                    }
-                    if (sub.isDefaultFallback) {
-                      const matchesOtherSub = config.subSections?.some(
-                        (other) =>
-                          other.key !== sub.key &&
-                          normalizedRole === other.defaultRoleValue.toLowerCase()
-                      );
-                      return !matchesOtherSub;
-                    }
-                    return false;
-                  });
+                  const subEntries = sub.sectionKey
+                    ? (entriesBySection[sub.sectionKey] ?? [])
+                    : sectionEntries.filter((entry) => {
+                        const targetRole = (sub.defaultRoleValue ?? '').toLowerCase();
+                        const normalizedRole = entry.role.trim().toLowerCase();
+                        if (targetRole && normalizedRole === targetRole) {
+                          return true;
+                        }
+                        if (sub.isDefaultFallback) {
+                          const matchesOtherSub = config.subSections?.some(
+                            (other) =>
+                              other.key !== sub.key &&
+                              other.defaultRoleValue &&
+                              normalizedRole === other.defaultRoleValue.toLowerCase()
+                          );
+                          return !matchesOtherSub;
+                        }
+                        return false;
+                      });
 
                   const subConfig: SectionConfig = {
                     ...config,
+                    sectionKey: sub.sectionKey ?? config.sectionKey,
                     title: `${config.title} - ${sub.label}`,
                     idPrefix: `${config.idPrefix}_${sub.key}`,
-                    defaultRoleValue: sub.defaultRoleValue,
+                    defaultRoleValue: sub.defaultRoleValue ?? config.defaultRoleValue,
                     emptyMessage: sub.emptyMessage,
                     subSections: undefined,
                   };
