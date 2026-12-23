@@ -3,6 +3,11 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { SLPP_14TH_DELEGATE_LIST } from '../data/slpp14thDelegates';
 import type { OfficialMatchLookup } from './delegateInsights';
+import {
+  getEntryDisplayCategory,
+  summarizeNationalDelegates,
+  type CommitteeEntryRecord,
+} from './nationalDelegates';
 import { toIsoString } from './firebase';
 import type {
   AuditLogEntry,
@@ -90,54 +95,115 @@ async function addBrandedHeader(
 export async function exportDelegatesPdf(
   delegates: DelegateRecord[],
   scopeLabel: string,
-  matchLookup?: OfficialMatchLookup
+  matchLookup?: OfficialMatchLookup,
+  nationalDelegates?: CommitteeEntryRecord[]
 ): Promise<void> {
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
   const matchedInExport = matchLookup
     ? delegates.filter((d) => Boolean(matchLookup.getOfficialMatchForDelegate(d))).length
     : 0;
-  const subtitle = matchLookup
-    ? `Scope: ${scopeLabel} · Records: ${delegates.length} · 14th NDC Verified: ${matchedInExport}`
-    : `Scope: ${scopeLabel} · Records: ${delegates.length}`;
+  const nationalSummary = nationalDelegates
+    ? summarizeNationalDelegates(nationalDelegates)
+    : undefined;
+  const parts = [`Scope: ${scopeLabel}`, `Roster Records: ${delegates.length}`];
+  if (nationalSummary) {
+    parts.push(
+      `National Delegates: ${nationalSummary.total} (${nationalSummary.sectionsWithData}/${nationalSummary.totalSections} sections)`
+    );
+  }
+  if (matchLookup) {
+    parts.push(`14th NDC Verified: ${matchedInExport}`);
+  }
   const startY = await addBrandedHeader(
     doc,
-    'Grassroots Delegates & Field Volunteers Roster',
-    subtitle
+    'Delegates & National Delegate Summary Report',
+    parts.join(' · ')
   );
 
-  autoTable(doc, {
-    startY,
-    head: [
-      [
-        'Full Name',
-        'Position',
-        'Sex',
-        'Telephone',
-        'Address',
-        'Territory Hierarchy',
-        '14th NDC Match',
-        'Status',
-        'Coordinates',
+  if (nationalSummary) {
+    autoTable(doc, {
+      startY,
+      head: [['National Delegate Section', 'Breakdown', 'Total']],
+      body: nationalSummary.sections.map((s) => [
+        s.title,
+        s.subBreakdown
+          ? s.subBreakdown.map((sub) => `${sub.label}: ${sub.count}`).join(' | ')
+          : `${s.count} ${s.count === 1 ? s.itemSingular : s.itemPlural}`,
+        String(s.count),
+      ]),
+      foot: [
+        [
+          `Total National Delegate Entries (${nationalSummary.sectionsWithData}/${nationalSummary.totalSections} sections active)`,
+          '',
+          String(nationalSummary.total),
+        ],
       ],
-    ],
-    body: delegates.map((d) => {
-      const m = matchLookup?.getOfficialMatchForDelegate(d);
-      return [
-        d.fullName,
-        d.position,
-        d.sex,
-        d.telephone || 'Protected',
-        d.address || 'Protected',
-        d.territoryPath,
-        m ? `${m.category} (p.${m.page})` : 'Unlinked',
-        d.status.toUpperCase(),
-        `${d.lat.toFixed(4)}, ${d.lng.toFixed(4)}`,
-      ];
-    }),
-    styles: { fontSize: 7.5, cellPadding: 2.2 },
-    headStyles: { fillColor: [6, 78, 59], textColor: [255, 255, 255], fontStyle: 'bold' },
-    alternateRowStyles: { fillColor: [240, 253, 244] },
-  });
+      styles: { fontSize: 7.5, cellPadding: 2 },
+      headStyles: { fillColor: [4, 36, 17], textColor: [251, 191, 36], fontStyle: 'bold' },
+      footStyles: { fillColor: [236, 253, 245], textColor: [4, 36, 17], fontStyle: 'bold' },
+      alternateRowStyles: { fillColor: [240, 253, 244] },
+    });
+  }
+
+  const nextStartY = nationalSummary
+    ? ((doc as jsPDF & { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? startY) + 8
+    : startY;
+
+  if (delegates.length > 0 || !nationalSummary) {
+    autoTable(doc, {
+      startY: nextStartY,
+      head: [
+        [
+          'Full Name',
+          'Position',
+          'Sex',
+          'Telephone',
+          'Address',
+          'Territory Hierarchy',
+          '14th NDC Match',
+          'Status',
+          'Coordinates',
+        ],
+      ],
+      body: delegates.map((d) => {
+        const m = matchLookup?.getOfficialMatchForDelegate(d);
+        return [
+          d.fullName,
+          d.position,
+          d.sex,
+          d.telephone || 'Protected',
+          d.address || 'Protected',
+          d.territoryPath,
+          m ? `${m.category} (p.${m.page})` : 'Unlinked',
+          d.status.toUpperCase(),
+          `${d.lat.toFixed(4)}, ${d.lng.toFixed(4)}`,
+        ];
+      }),
+      styles: { fontSize: 7.5, cellPadding: 2.2 },
+      headStyles: { fillColor: [6, 78, 59], textColor: [255, 255, 255], fontStyle: 'bold' },
+      alternateRowStyles: { fillColor: [240, 253, 244] },
+    });
+  }
+
+  if (nationalDelegates && nationalDelegates.length > 0) {
+    const entriesY =
+      ((doc as jsPDF & { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? nextStartY) + 8;
+    autoTable(doc, {
+      startY: entriesY,
+      head: [['Section', 'Region / Country / Org', 'District', 'Constituent', 'Name', 'Role / Position / Title / Institution']],
+      body: nationalDelegates.map((entry) => [
+        getEntryDisplayCategory(entry),
+        entry.region || '',
+        entry.district || '',
+        entry.constituent || '',
+        entry.fullName,
+        entry.role,
+      ]),
+      styles: { fontSize: 7, cellPadding: 1.8 },
+      headStyles: { fillColor: [6, 78, 59], textColor: [255, 255, 255], fontStyle: 'bold' },
+      alternateRowStyles: { fillColor: [240, 253, 244] },
+    });
+  }
 
   doc.save(`AK28_Delegates_Report_${new Date().toISOString().slice(0, 10)}.pdf`);
 }
@@ -237,6 +303,7 @@ export async function exportEncryptedAuditLogsPdf(
 
 export async function exportCampaignExcel(params: {
   delegates: DelegateRecord[];
+  nationalDelegates?: CommitteeEntryRecord[];
   donations: DonationRecord[];
   territories: TerritoryUnit[];
   auditLogs: AuditLogEntry[];
@@ -244,7 +311,17 @@ export async function exportCampaignExcel(params: {
   scopeLabel: string;
   matchLookup?: OfficialMatchLookup;
 }): Promise<void> {
-  const { delegates, donations, territories, auditLogs, settings, scopeLabel, matchLookup } = params;
+  const {
+    delegates,
+    nationalDelegates = [],
+    donations,
+    territories,
+    auditLogs,
+    settings,
+    scopeLabel,
+    matchLookup,
+  } = params;
+  const nationalSummary = summarizeNationalDelegates(nationalDelegates);
   const workbook = new ExcelJS.Workbook();
   workbook.creator = 'AK 28 Movement Victory Mapping System';
   workbook.created = new Date();
@@ -259,7 +336,7 @@ export async function exportCampaignExcel(params: {
   // Sheet 1: Summary
   const summarySheet = workbook.addWorksheet('Executive Summary');
   summarySheet.columns = [
-    { header: 'Metric', key: 'metric', width: 36 },
+    { header: 'Metric', key: 'metric', width: 42 },
     { header: 'Value', key: 'value', width: 42 },
   ];
   styleHeader(summarySheet.getRow(1));
@@ -268,7 +345,18 @@ export async function exportCampaignExcel(params: {
     { metric: 'Campaign Platform', value: 'AK 28 MOVEMENT VICTORY MAPPING SYSTEM' },
     { metric: 'Flag Bearer', value: settings.flagBearerName },
     { metric: 'Filter Scope', value: scopeLabel },
-    { metric: 'Total Delegates / Volunteers', value: delegates.length },
+    { metric: 'National Delegate Page Total', value: nationalSummary.total },
+    {
+      metric: 'National Delegate Active Sections',
+      value: `${nationalSummary.sectionsWithData} / ${nationalSummary.totalSections}`,
+    },
+    ...nationalSummary.sections.map((s) => ({
+      metric: `Section: ${s.shortLabel}`,
+      value: s.subBreakdown
+        ? `${s.count} (${s.subBreakdown.map((sub) => `${sub.label}: ${sub.count}`).join(', ')})`
+        : s.count,
+    })),
+    { metric: 'Total Grassroots Delegates / Volunteers', value: delegates.length },
     { metric: 'Active Field Units', value: delegates.filter((d) => d.status === 'on_field').length },
     ...(matchLookup
       ? [
@@ -418,6 +506,30 @@ export async function exportCampaignExcel(params: {
       page: entry.page,
       mergeStatus: matched ? 'Matched' : 'Pending',
       linkedName: matched ? matched.fullName : '',
+    });
+  });
+
+  // Sheet 7: National Delegates (all sections from Delegate page)
+  const nationalSheet = workbook.addWorksheet('National Delegates');
+  nationalSheet.columns = [
+    { header: 'Category / Section', key: 'category', width: 30 },
+    { header: 'Region / Country / Org', key: 'region', width: 26 },
+    { header: 'District', key: 'district', width: 24 },
+    { header: 'Constituent', key: 'constituent', width: 22 },
+    { header: 'Name', key: 'fullName', width: 30 },
+    { header: 'Role / Position / Title / Institution', key: 'role', width: 30 },
+    { header: 'Created At', key: 'createdAt', width: 22 },
+  ];
+  styleHeader(nationalSheet.getRow(1));
+  nationalDelegates.forEach((entry) => {
+    nationalSheet.addRow({
+      category: getEntryDisplayCategory(entry),
+      region: entry.region || '',
+      district: entry.district || '',
+      constituent: entry.constituent || '',
+      fullName: entry.fullName,
+      role: entry.role,
+      createdAt: entry.createdAt,
     });
   });
 

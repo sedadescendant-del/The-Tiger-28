@@ -56,6 +56,7 @@ import {
   handleFirestoreError,
   OperationType,
   testFirestoreConnection,
+  toIsoString,
 } from './lib/firebase';
 import {
   authIdentifierToUsername,
@@ -71,6 +72,16 @@ import {
   loadDelegateMergeSettings,
   saveDelegateMergeSettings,
 } from './lib/delegateInsights';
+import { PDF_DELEGATE_ALLOCATION } from './data/pdfDelegateAllocation';
+import {
+  loadHiddenPdfDelegateIds,
+  mergeOfficialPdfWithFirestoreEntries,
+  NATIONAL_DELEGATE_CAMPAIGN_ID,
+  NATIONAL_DELEGATE_COLLECTION,
+  saveHiddenPdfDelegateIds,
+  summarizeNationalDelegates,
+  type CommitteeEntryRecord,
+} from './lib/nationalDelegates';
 import {
   exportCampaignExcel,
   exportDelegatesPdf,
@@ -135,6 +146,10 @@ function CampaignAppShell() {
   // Domain Data State
   const [territories, setTerritories] = useState<TerritoryUnit[]>([]);
   const [delegates, setDelegates] = useState<DelegateRecord[]>([]);
+  const [liveNationalDelegates, setLiveNationalDelegates] = useState<CommitteeEntryRecord[]>([]);
+  const [hiddenPdfIds, setHiddenPdfIds] = useState<string[]>(loadHiddenPdfDelegateIds);
+  const [nationalDelegatesLoading, setNationalDelegatesLoading] = useState(true);
+  const [nationalDelegatesError, setNationalDelegatesError] = useState<string | null>(null);
   const [donations, setDonations] = useState<DonationRecord[]>([]);
   const [checkIns, setCheckIns] = useState<GpsCheckIn[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
@@ -168,6 +183,16 @@ function CampaignAppShell() {
   const seededOnceRef = useRef(false);
   const prevLogIdsRef = useRef<Set<string> | null>(null);
   const autoExportLockRef = useRef(false);
+  const biometricUnlockedRef = useRef(biometricUnlocked);
+  const biometricEnrolledRef = useRef(false);
+
+  useEffect(() => {
+    biometricUnlockedRef.current = biometricUnlocked;
+  }, [biometricUnlocked]);
+
+  useEffect(() => {
+    biometricEnrolledRef.current = Boolean(userAccount?.biometricEnrolled);
+  }, [userAccount?.biometricEnrolled]);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -281,9 +306,15 @@ function CampaignAppShell() {
           !(loadedSettings.requireBiometricUnlock && profile.biometricEnrolled)
         );
       } catch (err) {
-        setAuthError(
-          err instanceof Error ? err.message : 'Unable to initialize your campaign profile.'
-        );
+        const raw = err instanceof Error ? err.message : '';
+        const lower = raw.toLowerCase();
+        if (lower.includes('the client is offline') || lower.includes('unavailable')) {
+          setAuthError(
+            'Unable to reach the database right now. Please check your internet connection, VPN, or browser extensions and try signing in again.'
+          );
+        } else {
+          setAuthError(raw || 'Unable to initialize your campaign profile.');
+        }
       } finally {
         setBootingProfile(false);
         setAuthReady(true);
@@ -293,14 +324,28 @@ function CampaignAppShell() {
     return () => unsub();
   }, []);
 
+  const userUid = firebaseUser?.uid ?? null;
+  const userRole = userAccount?.role ?? null;
+  const userStatus = userAccount?.status ?? null;
+
   // Firestore Real-Time Subscriptions (only when authenticated & active)
   useEffect(() => {
-    if (!authReady || !firebaseUser || !userAccount || userAccount.status !== 'active') {
+    if (!authReady || !userUid || !userRole || userStatus !== 'active') {
       return;
     }
 
-    const uid = firebaseUser.uid;
-    const isSuperAdmin = userAccount.role === 'super_admin';
+    const uid = userUid;
+    const isSuperAdmin = userRole === 'super_admin';
+
+    const reportSnapshotError = (err: unknown, op: OperationType, path: string) => {
+      const code = (err as { code?: string })?.code;
+      const msg = err instanceof Error ? err.message.toLowerCase() : '';
+      if (code === 'unavailable' || msg.includes('the client is offline')) {
+        console.warn(`Firestore listener (${path}) temporarily offline; retrying automatically.`);
+        return;
+      }
+      handleFirestoreError(err, op, path);
+    };
 
     const unsubscribers: (() => void)[] = [];
 
@@ -312,7 +357,11 @@ function CampaignAppShell() {
           if (snap.exists()) {
             const nextSettings = snap.data() as CampaignSettings;
             setSettings(nextSettings);
-            if (nextSettings.requireBiometricUnlock && !biometricUnlocked && userAccount.biometricEnrolled) {
+            if (
+              nextSettings.requireBiometricUnlock &&
+              !biometricUnlockedRef.current &&
+              biometricEnrolledRef.current
+            ) {
               setBiometricModal({
                 isOpen: true,
                 mode: 'verify',
@@ -325,14 +374,15 @@ function CampaignAppShell() {
             }
           }
         },
-        (err) => handleFirestoreError(err, OperationType.GET, 'settings/campaign')
+        (err) => reportSnapshotError(err, OperationType.GET, 'settings/campaign')
       )
     );
 
     // 2. Territories
     const terrQuery = query(
       collection(db, 'territories'),
-      where('campaignId', '==', 'ak28')
+      where('campaignId', '==', 'ak28'),
+      limit(500)
     );
     unsubscribers.push(
       onSnapshot(
@@ -342,14 +392,14 @@ function CampaignAppShell() {
           list.sort((a, b) => a.name.localeCompare(b.name));
           setTerritories(list);
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'territories')
+        (err) => reportSnapshotError(err, OperationType.LIST, 'territories')
       )
     );
 
     // 3. Delegates
     const delQuery = isSuperAdmin
-      ? query(collection(db, 'delegates'))
-      : query(collection(db, 'delegates'), where('viewerIds', 'array-contains', uid));
+      ? query(collection(db, 'delegates'), limit(1000))
+      : query(collection(db, 'delegates'), where('viewerIds', 'array-contains', uid), limit(1000));
     unsubscribers.push(
       onSnapshot(
         delQuery,
@@ -358,17 +408,18 @@ function CampaignAppShell() {
           list.sort((a, b) => a.fullName.localeCompare(b.fullName));
           setDelegates(list);
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'delegates')
+        (err) => reportSnapshotError(err, OperationType.LIST, 'delegates')
       )
     );
 
     // 4. Donations
     const donQuery = isSuperAdmin
-      ? query(collection(db, 'donations'), orderBy('createdAt', 'desc'))
+      ? query(collection(db, 'donations'), orderBy('createdAt', 'desc'), limit(500))
       : query(
           collection(db, 'donations'),
           where('viewerIds', 'array-contains', uid),
-          orderBy('createdAt', 'desc')
+          orderBy('createdAt', 'desc'),
+          limit(500)
         );
     unsubscribers.push(
       onSnapshot(
@@ -376,7 +427,7 @@ function CampaignAppShell() {
         (snap) => {
           setDonations(snap.docs.map((d) => d.data() as DonationRecord));
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'donations')
+        (err) => reportSnapshotError(err, OperationType.LIST, 'donations')
       )
     );
 
@@ -395,7 +446,7 @@ function CampaignAppShell() {
         (snap) => {
           setCheckIns(snap.docs.map((d) => d.data() as GpsCheckIn));
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'gpsCheckins')
+        (err) => reportSnapshotError(err, OperationType.LIST, 'gpsCheckins')
       )
     );
 
@@ -430,7 +481,7 @@ function CampaignAppShell() {
             }
           }
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'auditLogs')
+        (err) => reportSnapshotError(err, OperationType.LIST, 'auditLogs')
       )
     );
 
@@ -438,19 +489,63 @@ function CampaignAppShell() {
     if (isSuperAdmin) {
       unsubscribers.push(
         onSnapshot(
-          collection(db, 'users'),
+          query(collection(db, 'users'), limit(200)),
           (snap) => {
             setUsersList(snap.docs.map((d) => d.data() as UserAccount));
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'users')
+          (err) => reportSnapshotError(err, OperationType.LIST, 'users')
         )
       );
     }
 
+    // 8. National Delegate Committee Sections (single shared listener across app)
+    const nationalDelQuery = query(
+      collection(db, NATIONAL_DELEGATE_COLLECTION),
+      where('campaignId', '==', NATIONAL_DELEGATE_CAMPAIGN_ID),
+      limit(2000)
+    );
+    unsubscribers.push(
+      onSnapshot(
+        nationalDelQuery,
+        (snap) => {
+          const items: CommitteeEntryRecord[] = snap.docs
+            .map((docSnap) => {
+              const d = docSnap.data() as Record<string, unknown>;
+              return {
+                id: String(d.id ?? docSnap.id),
+                campaignId: String(d.campaignId ?? NATIONAL_DELEGATE_CAMPAIGN_ID),
+                section: String(d.section ?? ''),
+                region: typeof d.region === 'string' ? d.region : undefined,
+                district: typeof d.district === 'string' ? d.district : undefined,
+                constituent: typeof d.constituent === 'string' ? d.constituent : undefined,
+                fullName: String(d.fullName ?? ''),
+                role: String(d.role ?? ''),
+                ownerId: String(d.ownerId ?? ''),
+                createdAt: toIsoString(d.createdAt),
+                updatedAt: toIsoString(d.updatedAt),
+              };
+            })
+            .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+
+          setLiveNationalDelegates(items);
+          setNationalDelegatesError(null);
+          setNationalDelegatesLoading(false);
+        },
+        (err) => {
+          setNationalDelegatesLoading(false);
+          try {
+            reportSnapshotError(err, OperationType.LIST, NATIONAL_DELEGATE_COLLECTION);
+          } catch {
+            setNationalDelegatesError('Failed to load National Delegate entries.');
+          }
+        }
+      )
+    );
+
     return () => {
       unsubscribers.forEach((fn) => fn());
     };
-  }, [authReady, firebaseUser, userAccount, biometricUnlocked]);
+  }, [authReady, userUid, userRole, userStatus]);
 
   // Automatic Encrypted PDF Audit Log Exporter
   useEffect(() => {
@@ -543,6 +638,42 @@ function CampaignAppShell() {
     setDelegatesSubTab('merge');
     setActiveTab('delegates');
   }, []);
+
+  const handleOpenDelegatesPage = useCallback(() => {
+    setDelegatesSubTab('roster');
+    setActiveTab('delegates');
+  }, []);
+
+  const hiddenPdfIdSet = useMemo(() => new Set(hiddenPdfIds), [hiddenPdfIds]);
+
+  const persistedNationalDelegateIds = useMemo(
+    () => new Set(liveNationalDelegates.map((item) => item.id)),
+    [liveNationalDelegates]
+  );
+
+  const nationalDelegates = useMemo(
+    () =>
+      mergeOfficialPdfWithFirestoreEntries(
+        PDF_DELEGATE_ALLOCATION,
+        liveNationalDelegates,
+        hiddenPdfIdSet
+      ),
+    [liveNationalDelegates, hiddenPdfIdSet]
+  );
+
+  const handleHidePdfDelegate = useCallback((id: string) => {
+    setHiddenPdfIds((prev) => {
+      if (prev.includes(id)) return prev;
+      const next = [...prev, id];
+      saveHiddenPdfDelegateIds(next);
+      return next;
+    });
+  }, []);
+
+  const nationalSummary = useMemo(
+    () => summarizeNationalDelegates(nationalDelegates),
+    [nationalDelegates]
+  );
 
   const matchLookup = useMemo(
     () => createOfficialMatchLookup(delegates, mergeSettings),
@@ -1122,6 +1253,9 @@ function CampaignAppShell() {
           {activeTab === 'analytics' && (
             <AnalyticsDashboard
               delegates={filteredDelegates}
+              nationalDelegates={nationalDelegates}
+              nationalSummary={nationalSummary}
+              nationalDelegatesLoading={false}
               donations={filteredDonations}
               territories={territories}
               checkIns={checkIns}
@@ -1129,11 +1263,15 @@ function CampaignAppShell() {
               filter={territoryFilter}
               matchLookup={matchLookup}
               showVerifiedBadges={mergeSettings.showVerifiedBadges}
+              onOpenDelegates={handleOpenDelegatesPage}
               onOpenDelegatesMerge={handleOpenDelegatesMerge}
-              onExportPdf={() => exportDelegatesPdf(filteredDelegates, scopeLabel, matchLookup)}
+              onExportPdf={() =>
+                exportDelegatesPdf(filteredDelegates, scopeLabel, matchLookup, nationalDelegates)
+              }
               onExportExcel={() =>
                 exportCampaignExcel({
                   delegates: filteredDelegates,
+                  nationalDelegates,
                   donations: filteredDonations,
                   territories,
                   auditLogs,
@@ -1148,6 +1286,7 @@ function CampaignAppShell() {
           {activeTab === 'map' && (
             <VictoryMapView
               delegates={filteredDelegates}
+              nationalDelegatesCount={nationalSummary.total}
               territories={territories}
               checkIns={checkIns}
               mapsQuotaExceeded={mapsQuotaExceeded}
@@ -1181,6 +1320,12 @@ function CampaignAppShell() {
             <DelegatesManager
               delegates={filteredDelegates}
               allDelegates={delegates}
+              committeeEntries={nationalDelegates}
+              committeeLoading={false}
+              committeeSyncing={nationalDelegatesLoading}
+              committeeLoadError={nationalDelegatesError}
+              persistedEntryIds={persistedNationalDelegateIds}
+              onHidePdfEntry={handleHidePdfDelegate}
               territories={territories}
               currentUserUid={firebaseUser.uid}
               currentUserRole={userAccount.role}
@@ -1190,10 +1335,13 @@ function CampaignAppShell() {
               subTab={delegatesSubTab}
               onChangeSubTab={setDelegatesSubTab}
               onAudit={(action, summary) => handleAudit(action, summary, 'delegate')}
-              onExportPdf={(enriched) => exportDelegatesPdf(enriched, scopeLabel, matchLookup)}
+              onExportPdf={(enriched) =>
+                exportDelegatesPdf(enriched, scopeLabel, matchLookup, nationalDelegates)
+              }
               onExportExcel={(enriched) =>
                 exportCampaignExcel({
                   delegates: enriched,
+                  nationalDelegates,
                   donations: filteredDonations,
                   territories,
                   auditLogs,
@@ -1209,6 +1357,7 @@ function CampaignAppShell() {
             <DonationsTracker
               donations={filteredDonations}
               delegates={delegates}
+              nationalDelegates={nationalDelegates}
               territories={territories}
               settings={settings}
               currentUserUid={firebaseUser.uid}
@@ -1225,6 +1374,7 @@ function CampaignAppShell() {
               onExportExcel={() =>
                 exportCampaignExcel({
                   delegates: filteredDelegates,
+                  nationalDelegates,
                   donations: filteredDonations,
                   territories,
                   auditLogs,
@@ -1240,6 +1390,8 @@ function CampaignAppShell() {
             <SuperAdminConsole
               users={usersList}
               delegates={delegates}
+              nationalDelegates={nationalDelegates}
+              nationalSummary={nationalSummary}
               territories={territories}
               auditLogs={auditLogs}
               settings={settings}

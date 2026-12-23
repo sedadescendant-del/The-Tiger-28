@@ -27,6 +27,7 @@ import { formatTimestamp } from '../lib/firebase';
 
 interface Props {
   delegates: DelegateRecord[];
+  nationalDelegatesCount?: number;
   territories: TerritoryUnit[];
   checkIns: GpsCheckIn[];
   mapsQuotaExceeded: boolean;
@@ -135,6 +136,7 @@ const VictoryMapController: React.FC<MapControllerProps> = ({
 
 export const VictoryMapView: React.FC<Props> = ({
   delegates,
+  nationalDelegatesCount,
   territories,
   checkIns,
   mapsQuotaExceeded,
@@ -264,6 +266,14 @@ export const VictoryMapView: React.FC<Props> = ({
           </span>
           <span aria-hidden="true">·</span>
           <span>{delegates.length} Mapped Delegates</span>
+          {typeof nationalDelegatesCount === 'number' && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="text-emerald-200 font-medium">
+                {nationalDelegatesCount.toLocaleString()} National Delegates
+              </span>
+            </>
+          )}
           {matchLookup && showVerifiedBadges && (
             <>
               <span aria-hidden="true">·</span>

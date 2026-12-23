@@ -10,493 +10,34 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
-import { Check, Loader2, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { Check, CloudUpload, Loader2, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
+import {
+  ALLOCATED_PDF_OWNER_ID,
+  PDF_DELEGATE_ALLOCATION,
+  PDF_DELEGATE_ID_SET,
+} from '../data/pdfDelegateAllocation';
 import type { DelegateMergeSettings } from '../data/slpp14thDelegates';
 import { db, handleFirestoreError, OperationType, toIsoString } from '../lib/firebase';
+import {
+  DELEGATE_SECTIONS,
+  NATIONAL_DELEGATE_CAMPAIGN_ID as CAMPAIGN_ID,
+  NATIONAL_DELEGATE_COLLECTION as COLLECTION_NAME,
+  type CommitteeEntryRecord,
+  type SectionConfig,
+} from '../lib/nationalDelegates';
 import type { DelegateRecord, TerritoryUnit, UserRole } from '../types/campaign';
-
-const CAMPAIGN_ID = 'ak28';
-const COLLECTION_NAME = 'iemocMembers';
-
-const REGIONAL_EXECUTIVE_REGIONS = [
-  'Eastern Region',
-  'Southern Region',
-  'North East Region',
-  'North West Region',
-  'Western Region',
-];
-
-const DISTRICTS_BY_REGION: Record<string, string[]> = {
-  'Eastern Region': ['Kailahun District', 'Kenema District', 'Kono District'],
-  'Southern Region': ['Bo District', 'Bonthe District', 'Moyamba District', 'Pujehun District'],
-  'North East Region': [
-    'Bombali District',
-    'Falaba District',
-    'Koinadugu District',
-    'Tonkolili District',
-  ],
-  'North West Region': ['Kambia District', 'Karene District', 'Port Loko District'],
-  'Western Region': [
-    'Western Rural District',
-    'Western Urban District',
-    'East Rural District',
-    'Central District',
-    'West Urban District',
-    'East Urban District',
-    'Western Central-West',
-    'Western East-Urban',
-  ],
-};
-
-const PARLIAMENT_DISTRICTS = [
-  'Kailahun District',
-  'Kenema District',
-  'Kono District',
-  'Falaba District',
-  'Koinadugu District',
-  'Tonkolili District',
-  'Bombali District',
-  'Kambia District',
-  'Karene District',
-  'Port Loko District',
-  'Bo District',
-  'Bonthe District',
-  'Moyamba District',
-  'Pujehun District',
-  'Western Rural District',
-  'Western Urban District',
-  'Western Central-West',
-  'Western East-Urban',
-];
-
-const COUNCILLOR_DISTRICTS = [
-  'Kailahun District',
-  'Kenema District',
-  'Kono District',
-  'Bo District',
-  'Bonthe District',
-  'Moyamba District',
-  'Pujehun District',
-  'Falaba District',
-  'Koinadugu District',
-  'Bombali District',
-  'Tonkolili District',
-  'Kambia District',
-  'Karene District',
-  'Port Loko District',
-  'Western Area',
-  'Western Rural District',
-  'Western Urban District',
-  'Western Central-West',
-  'Western East-Urban',
-];
-
-const DISTRICT_EXECUTIVE_DISTRICTS = [
-  'Kailahun District',
-  'Kenema District',
-  'Kono District',
-  'Bo District',
-  'Bonthe District',
-  'Moyamba District',
-  'Pujehun District',
-  'Tonkolili District',
-  'Bombali District',
-  'Koinadugu District',
-  'Falaba District',
-  'Port Loko District',
-  'Kambia District',
-  'Karene District',
-  'Western Rural District',
-  'East Rural District',
-  'Central District',
-  'West Urban District',
-  'East Urban District',
-  'Western Central-West',
-  'Western East-Urban',
-];
-
-const DIASPORA_COUNTRIES = [
-  'North America Region',
-  'United Kingdom and Ireland',
-  'Canada',
-  'France',
-  'Turkey',
-  'Holland',
-  'Australia',
-  'Liberia',
-  'Gambia',
-  'Guinea',
-  'Ghana',
-];
-
-function makeConstituencyRange(start: number, end: number): string[] {
-  const list: string[] = [];
-  for (let i = start; i <= end; i += 1) {
-    list.push(`Constituency ${String(i).padStart(3, '0')}`);
-  }
-  return list;
-}
-
-const CONSTITUENCIES_BY_DISTRICT: Record<string, string[]> = {
-  'Kailahun District': makeConstituencyRange(1, 10),
-  'Kenema District': makeConstituencyRange(11, 21),
-  'Kono District': makeConstituencyRange(22, 30),
-  'Bombali District': makeConstituencyRange(31, 38),
-  'Falaba District': makeConstituencyRange(39, 42),
-  'Koinadugu District': makeConstituencyRange(43, 46),
-  'Tonkolili District': makeConstituencyRange(47, 56),
-  'Kambia District': makeConstituencyRange(57, 62),
-  'Karene District': makeConstituencyRange(63, 67),
-  'Port Loko District': makeConstituencyRange(68, 77),
-  'Bo District': makeConstituencyRange(78, 88),
-  'Bonthe District': makeConstituencyRange(89, 98),
-  'Moyamba District': [],
-  'Pujehun District': makeConstituencyRange(99, 104),
-  'East Rural District': makeConstituencyRange(105, 108),
-  'Western Rural District': makeConstituencyRange(109, 112),
-  'East Urban District': makeConstituencyRange(113, 123),
-  'Central District': makeConstituencyRange(124, 125),
-  'Western Urban District': makeConstituencyRange(126, 132),
-  'Western Central-West': [],
-  'Western East-Urban': [],
-};
-
-const CONSTITUENCY_DISTRICTS = Object.keys(CONSTITUENCIES_BY_DISTRICT);
-
-interface CommitteeEntryRecord {
-  id: string;
-  campaignId: string;
-  section: string;
-  region?: string;
-  district?: string;
-  constituent?: string;
-  fullName: string;
-  role: string;
-  ownerId: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-interface SectionConfig {
-  sectionKey: string;
-  title: string;
-  idPrefix: string;
-  hasRegion?: boolean;
-  regionAsInput?: boolean;
-  regionLabel?: string;
-  regionPlaceholder?: string;
-  regionOptions?: string[];
-  hasDistrict?: boolean;
-  districtLabel?: string;
-  districtOptions?: string[];
-  districtsByRegion?: Record<string, string[]>;
-  hasConstituent?: boolean;
-  constituentLabel?: string;
-  constituentPlaceholder?: string;
-  constituentsByDistrict?: Record<string, string[]>;
-  hideRole?: boolean;
-  defaultRoleValue?: string;
-  nameLabel: string;
-  namePlaceholder: string;
-  roleLabel: string;
-  rolePlaceholder: string;
-  tableNameHeader: string;
-  tableRoleHeader: string;
-  itemSingular: string;
-  itemPlural: string;
-  auditEntity: string;
-  emptyMessage: string;
-  loadingMessage: string;
-  subSections?: {
-    key: string;
-    label: string;
-    sectionKey?: string;
-    defaultRoleValue?: string;
-    isDefaultFallback?: boolean;
-    emptyMessage: string;
-  }[];
-}
-
-const DELEGATE_SECTIONS: SectionConfig[] = [
-  {
-    sectionKey: 'IEMOC MEMBERS',
-    title: 'NAMES OF IEMOC MEMBERS',
-    idPrefix: 'iemoc',
-    nameLabel: 'New Members',
-    namePlaceholder: 'Enter member full name',
-    roleLabel: 'Role',
-    rolePlaceholder: 'Enter member role',
-    tableNameHeader: 'Member Name',
-    tableRoleHeader: 'Role',
-    itemSingular: 'member',
-    itemPlural: 'members',
-    auditEntity: 'IEMOC Member',
-    emptyMessage:
-      'No IEMOC members added yet. Enter a name under New Members and their Role above to save.',
-    loadingMessage: 'Loading IEMOC members...',
-  },
-  {
-    sectionKey: 'NATIONAL OFFICERS',
-    title: 'NATIONAL OFFICERS',
-    idPrefix: 'nat_officer',
-    nameLabel: 'New Member',
-    namePlaceholder: 'Enter officer full name',
-    roleLabel: 'Position',
-    rolePlaceholder: 'Enter officer position',
-    tableNameHeader: 'Officer Name',
-    tableRoleHeader: 'Position',
-    itemSingular: 'officer',
-    itemPlural: 'officers',
-    auditEntity: 'National Officer',
-    emptyMessage:
-      'No National Officers added yet. Enter a name under New Member and their Position above to save.',
-    loadingMessage: 'Loading National Officers...',
-    subSections: [
-      {
-        key: 'present',
-        label: 'Present',
-        sectionKey: 'NATIONAL OFFICERS',
-        emptyMessage:
-          'No Present National Officers added yet. Enter a name under New Member and their Position above to save.',
-      },
-      {
-        key: 'former',
-        label: 'Former',
-        sectionKey: 'NATIONAL OFFICERS - FORMER',
-        emptyMessage:
-          'No Former National Officers added yet. Enter a name under New Member and their Position above to save.',
-      },
-    ],
-  },
-  {
-    sectionKey: 'FORMER LEADERS AND DEPUTY LEADERS',
-    title:
-      'FORMER LEADERS AND DEPUTY LEADERS, CHAIRMEN, DEPUTY CHAIRMEN, SECRETARIES GENERAL, MAYORS AND CHAIRMEN, DELEGATES',
-    idPrefix: 'former_leader',
-    nameLabel: 'New Member',
-    namePlaceholder: 'Enter member full name',
-    roleLabel: 'Position',
-    rolePlaceholder: 'Enter member position',
-    tableNameHeader: 'Member Name',
-    tableRoleHeader: 'Position',
-    itemSingular: 'member',
-    itemPlural: 'members',
-    auditEntity: 'Former Leader',
-    emptyMessage:
-      'No entries added yet. Enter a name under New Member and their Position above to save.',
-    loadingMessage: 'Loading Former Leaders & Delegates...',
-  },
-  {
-    sectionKey: 'REGIONAL EXECUTIVE DELEGATES',
-    title: 'REGIONAL EXECUTIVE DELEGATES',
-    idPrefix: 'reg_exec',
-    hasRegion: true,
-    regionLabel: 'Region',
-    regionOptions: REGIONAL_EXECUTIVE_REGIONS,
-    nameLabel: 'New Member',
-    namePlaceholder: 'Enter member full name',
-    roleLabel: 'Title',
-    rolePlaceholder: 'Enter member title',
-    tableNameHeader: 'Member Name',
-    tableRoleHeader: 'Title',
-    itemSingular: 'delegate',
-    itemPlural: 'delegates',
-    auditEntity: 'Regional Executive',
-    emptyMessage:
-      'No Regional Executive Delegates added yet. Select a Region, then enter a New Member and Title above to save.',
-    loadingMessage: 'Loading Regional Executive Delegates...',
-  },
-  {
-    sectionKey: 'MEMBERS OF PARLIAMENT',
-    title: 'MEMBERS OF PARLIAMENT',
-    idPrefix: 'mp',
-    hasDistrict: true,
-    districtLabel: 'District',
-    districtOptions: PARLIAMENT_DISTRICTS,
-    hideRole: true,
-    defaultRoleValue: 'Member of Parliament',
-    nameLabel: 'New Member',
-    namePlaceholder: 'Enter MP full name',
-    roleLabel: 'Title',
-    rolePlaceholder: '',
-    tableNameHeader: 'Member Name',
-    tableRoleHeader: 'Title',
-    itemSingular: 'member',
-    itemPlural: 'members',
-    auditEntity: 'Member of Parliament',
-    emptyMessage:
-      'No Members of Parliament added yet. Select a District and enter a New Member above to save.',
-    loadingMessage: 'Loading Members of Parliament...',
-    subSections: [
-      {
-        key: 'present',
-        label: 'Present',
-        defaultRoleValue: 'Present',
-        isDefaultFallback: true,
-        emptyMessage:
-          'No Present Members of Parliament added yet. Select a District and enter a New Member above to save.',
-      },
-      {
-        key: 'former',
-        label: 'FORMER/PREVIOUS',
-        defaultRoleValue: 'Former',
-        emptyMessage:
-          'No Former/Previous Members of Parliament added yet. Select a District and enter a New Member above to save.',
-      },
-    ],
-  },
-  {
-    sectionKey: 'COUNCILLOR',
-    title: 'COUNCILLOR',
-    idPrefix: 'councillor',
-    hasDistrict: true,
-    districtLabel: 'District',
-    districtOptions: COUNCILLOR_DISTRICTS,
-    hideRole: true,
-    defaultRoleValue: 'Councillor',
-    nameLabel: 'Name/Title',
-    namePlaceholder: 'Enter councillor name or title',
-    roleLabel: 'Title',
-    rolePlaceholder: '',
-    tableNameHeader: 'Name/Title',
-    tableRoleHeader: 'Title',
-    itemSingular: 'councillor',
-    itemPlural: 'councillors',
-    auditEntity: 'Councillor',
-    emptyMessage:
-      'No Councillors added yet. Select a District and enter a Name/Title above to save.',
-    loadingMessage: 'Loading Councillors...',
-  },
-  {
-    sectionKey: 'DISTRICT EXECUTIVE DELEGATES',
-    title: 'DISTRICT EXECUTIVE DELEGATES',
-    idPrefix: 'dist_exec',
-    hasDistrict: true,
-    districtLabel: 'District',
-    districtOptions: DISTRICT_EXECUTIVE_DISTRICTS,
-    nameLabel: 'Name',
-    namePlaceholder: 'Enter delegate full name',
-    roleLabel: 'Position',
-    rolePlaceholder: 'Enter position (e.g. Chairman, Secretary)',
-    tableNameHeader: 'Name',
-    tableRoleHeader: 'Position',
-    itemSingular: 'delegate',
-    itemPlural: 'delegates',
-    auditEntity: 'District Executive',
-    emptyMessage:
-      'No District Executive Delegates added yet. Select a District, then enter a Name and Position above to save.',
-    loadingMessage: 'Loading District Executive Delegates...',
-  },
-  {
-    sectionKey: 'DIASPORA REGIONAL EXECUTIVE',
-    title: 'DIASPORA REGIONAL EXECUTIVE DELEGATES',
-    idPrefix: 'diaspora_exec',
-    hasRegion: true,
-    regionAsInput: true,
-    regionLabel: 'Country',
-    regionPlaceholder: 'Select or type country / region',
-    regionOptions: DIASPORA_COUNTRIES,
-    nameLabel: 'Name',
-    namePlaceholder: 'Enter delegate full name',
-    roleLabel: 'Position',
-    rolePlaceholder: 'Enter position (e.g. Regional Vice, Chairman, Secretary)',
-    tableNameHeader: 'Name',
-    tableRoleHeader: 'Position',
-    itemSingular: 'delegate',
-    itemPlural: 'delegates',
-    auditEntity: 'Diaspora Executive',
-    emptyMessage:
-      'No Diaspora Regional Executive Delegates added yet. Enter a Country, Name, and Position above to save.',
-    loadingMessage: 'Loading Diaspora Regional Executive Delegates...',
-  },
-  {
-    sectionKey: 'CONSTITUENT DELEGATES',
-    title: 'CONSTITUENT DELEGATES',
-    idPrefix: 'constituent',
-    hasDistrict: true,
-    districtLabel: 'District',
-    districtOptions: CONSTITUENCY_DISTRICTS,
-    hasConstituent: true,
-    constituentLabel: 'Constituent',
-    constituentPlaceholder: 'Select or type constituent (e.g. Constituency 001)',
-    constituentsByDistrict: CONSTITUENCIES_BY_DISTRICT,
-    nameLabel: 'Name',
-    namePlaceholder: 'Enter delegate full name',
-    roleLabel: 'Position',
-    rolePlaceholder: 'Enter position (e.g. Chairman, Secretary)',
-    tableNameHeader: 'Name',
-    tableRoleHeader: 'Position',
-    itemSingular: 'delegate',
-    itemPlural: 'delegates',
-    auditEntity: 'Constituent Delegate',
-    emptyMessage:
-      'No Constituent Delegates added yet. Select a District, enter a Constituent, Name, and Position above to save.',
-    loadingMessage: 'Loading Constituent Delegates...',
-  },
-  {
-    sectionKey: 'NATIONAL COUNCIL OF ELDERS',
-    title: 'NATIONAL COUNCIL OF ELDERS',
-    idPrefix: 'council_elders',
-    hasRegion: true,
-    regionLabel: 'Region',
-    regionOptions: REGIONAL_EXECUTIVE_REGIONS,
-    nameLabel: 'Name',
-    namePlaceholder: 'Enter elder full name',
-    roleLabel: 'Title',
-    rolePlaceholder: 'Enter title (e.g. Rev., Hon., Elder)',
-    tableNameHeader: 'Name',
-    tableRoleHeader: 'Title',
-    itemSingular: 'elder',
-    itemPlural: 'elders',
-    auditEntity: 'Council of Elders',
-    emptyMessage:
-      'No National Council of Elders members added yet. Select a Region, then enter a Name and Title above to save.',
-    loadingMessage: 'Loading National Council of Elders...',
-  },
-  {
-    sectionKey: 'PARTY ORGANISATIONS EXECUTIVE DELEGATES',
-    title: 'PARTY ORGANISATIONS EXECUTIVE DELEGATES',
-    idPrefix: 'party_org',
-    hasRegion: true,
-    regionAsInput: true,
-    regionLabel: 'Organisational Name',
-    regionPlaceholder: 'Enter organisational name',
-    nameLabel: 'New Member',
-    namePlaceholder: 'Enter member full name',
-    roleLabel: 'Position',
-    rolePlaceholder: 'Enter position (e.g. Chairman, Secretary)',
-    tableNameHeader: 'New Member',
-    tableRoleHeader: 'Position',
-    itemSingular: 'delegate',
-    itemPlural: 'delegates',
-    auditEntity: 'Party Organisation Delegate',
-    emptyMessage:
-      'No Party Organisations Executive Delegates added yet. Enter an Organisational Name, New Member, and Position above to save.',
-    loadingMessage: 'Loading Party Organisations Executive Delegates...',
-  },
-  {
-    sectionKey: 'STUDENT MEMBERSHIP',
-    title: 'STUDENT MEMBERSHIP',
-    idPrefix: 'student_member',
-    nameLabel: 'New Member',
-    namePlaceholder: 'Enter student full name',
-    roleLabel: 'Institution',
-    rolePlaceholder: 'Enter institution name',
-    tableNameHeader: 'New Member',
-    tableRoleHeader: 'Institution',
-    itemSingular: 'member',
-    itemPlural: 'members',
-    auditEntity: 'Student Member',
-    emptyMessage:
-      'No Student Membership entries added yet. Enter a name under New Member and their Institution above to save.',
-    loadingMessage: 'Loading Student Membership...',
-  },
-];
 
 interface Props {
   delegates: DelegateRecord[];
   allDelegates?: DelegateRecord[];
+  committeeEntries?: CommitteeEntryRecord[];
+  committeeLoading?: boolean;
+  committeeSyncing?: boolean;
+  committeeLoadError?: string | null;
+  persistedEntryIds?: ReadonlySet<string>;
+  onHidePdfEntry?: (id: string) => void;
   territories: TerritoryUnit[];
   currentUserUid: string;
   currentUserRole: UserRole;
@@ -545,6 +86,8 @@ interface SectionCardProps {
   loadError: string | null;
   currentUserUid: string;
   isAdmin: boolean;
+  persistedEntryIds?: ReadonlySet<string>;
+  onHidePdfEntry?: (id: string) => void;
   onAudit: (action: string, summary: string) => Promise<void>;
   embedded?: boolean;
   subLabel?: string;
@@ -557,6 +100,8 @@ const CommitteeSectionCard: React.FC<SectionCardProps> = ({
   loadError,
   currentUserUid,
   isAdmin,
+  persistedEntryIds,
+  onHidePdfEntry,
   onAudit,
   embedded = false,
   subLabel,
@@ -590,6 +135,28 @@ const CommitteeSectionCard: React.FC<SectionCardProps> = ({
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [visibleLimit, setVisibleLimit] = useState(50);
+
+  const filteredEntries = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    if (!q) return entries;
+    return entries.filter(
+      (entry) =>
+        entry.fullName.toLowerCase().includes(q) ||
+        entry.role.toLowerCase().includes(q) ||
+        (entry.region?.toLowerCase().includes(q) ?? false) ||
+        (entry.district?.toLowerCase().includes(q) ?? false) ||
+        (entry.constituent?.toLowerCase().includes(q) ?? false)
+    );
+  }, [entries, searchTerm]);
+
+  const showSearch = entries.length > 15;
+  const displayedEntries =
+    filteredEntries.length > visibleLimit
+      ? filteredEntries.slice(0, visibleLimit)
+      : filteredEntries;
+  const remainingCount = filteredEntries.length - displayedEntries.length;
 
   const regionInputId = `${config.idPrefix}-region`;
   const regionListId = `${config.idPrefix}-region-options`;
@@ -605,7 +172,16 @@ const CommitteeSectionCard: React.FC<SectionCardProps> = ({
   const editAvailableConstituents = config.constituentsByDistrict?.[editDistrict] ?? [];
 
   const canModify = (entry: CommitteeEntryRecord): boolean => {
-    return isAdmin || entry.ownerId === currentUserUid;
+    return (
+      isAdmin ||
+      entry.ownerId === currentUserUid ||
+      entry.ownerId === ALLOCATED_PDF_OWNER_ID
+    );
+  };
+
+  const isPersistedEntry = (entry: CommitteeEntryRecord): boolean => {
+    if (persistedEntryIds) return persistedEntryIds.has(entry.id);
+    return entry.ownerId !== ALLOCATED_PDF_OWNER_ID;
   };
 
   const handleRegionChange = (nextRegion: string) => {
@@ -817,7 +393,30 @@ const CommitteeSectionCard: React.FC<SectionCardProps> = ({
     }
 
     try {
-      await updateDoc(doc(db, COLLECTION_NAME, entry.id), updatePayload);
+      if (isPersistedEntry(entry)) {
+        await updateDoc(doc(db, COLLECTION_NAME, entry.id), updatePayload);
+      } else {
+        const createPayload: Record<string, unknown> = {
+          id: entry.id,
+          campaignId: CAMPAIGN_ID,
+          section: config.sectionKey,
+          fullName: trimmedName,
+          role: resolvedRole,
+          ownerId: currentUserUid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (config.hasRegion) {
+          createPayload.region = trimmedRegion;
+        }
+        if (config.hasDistrict) {
+          createPayload.district = trimmedDistrict;
+        }
+        if (config.hasConstituent) {
+          createPayload.constituent = trimmedConstituent;
+        }
+        await setDoc(doc(db, COLLECTION_NAME, entry.id), createPayload);
+      }
 
       cancelEdit();
       setFeedback({ type: 'success', message: `Updated ${trimmedName}.` });
@@ -860,7 +459,13 @@ const CommitteeSectionCard: React.FC<SectionCardProps> = ({
     const docPath = `${COLLECTION_NAME}/${entry.id}`;
 
     try {
-      await deleteDoc(doc(db, COLLECTION_NAME, entry.id));
+      const persisted = isPersistedEntry(entry);
+      if (persisted) {
+        await deleteDoc(doc(db, COLLECTION_NAME, entry.id));
+      }
+      if (PDF_DELEGATE_ID_SET.has(entry.id) && onHidePdfEntry) {
+        onHidePdfEntry(entry.id);
+      }
       setConfirmDeleteId(null);
       setFeedback({ type: 'success', message: `Removed ${entry.fullName}.` });
 
@@ -1117,30 +722,62 @@ const CommitteeSectionCard: React.FC<SectionCardProps> = ({
             <p className="text-sm text-slate-500">{config.emptyMessage}</p>
           </div>
         ) : (
-          <div className="overflow-x-auto rounded-lg border border-slate-200">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold uppercase tracking-wider text-slate-600">
-                  <th className="py-3 px-4 w-12">#</th>
-                  {config.hasRegion && (
-                    <th className="py-3 px-4">{config.regionLabel ?? 'Region'}</th>
-                  )}
-                  {config.hasDistrict && (
-                    <th className="py-3 px-4">{config.districtLabel ?? 'District'}</th>
-                  )}
-                  {config.hasConstituent && (
-                    <th className="py-3 px-4">{config.constituentLabel ?? 'Constituent'}</th>
-                  )}
-                  <th className="py-3 px-4">{config.tableNameHeader}</th>
-                  {!config.hideRole && <th className="py-3 px-4">{config.tableRoleHeader}</th>}
-                  <th className="py-3 px-4 w-32 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
-                {entries.map((entry, index) => {
-                  const isEditing = editingId === entry.id;
-                  const editable = canModify(entry);
-                  const isConfirmingDelete = confirmDeleteId === entry.id;
+          <div className="space-y-3">
+            {showSearch && (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="relative flex-1 max-w-sm">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={searchTerm}
+                    onChange={(e) => {
+                      setSearchTerm(e.target.value);
+                      setVisibleLimit(50);
+                    }}
+                    placeholder={`Search ${config.itemPlural}...`}
+                    aria-label={`Search ${config.title}`}
+                    className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#042411] focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+                  />
+                </div>
+                {searchTerm.trim() && (
+                  <p className="text-xs text-slate-500">
+                    Showing {filteredEntries.length} of {entries.length} {config.itemPlural}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {filteredEntries.length === 0 ? (
+              <div className="w-full min-h-[100px] rounded-lg border border-dashed border-slate-300 bg-slate-50/60 flex items-center justify-center p-4 text-center">
+                <p className="text-sm text-slate-500">
+                  No {config.itemPlural} match &ldquo;{searchTerm.trim()}&rdquo;.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto rounded-lg border border-slate-200">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold uppercase tracking-wider text-slate-600">
+                      <th className="py-3 px-4 w-12">#</th>
+                      {config.hasRegion && (
+                        <th className="py-3 px-4">{config.regionLabel ?? 'Region'}</th>
+                      )}
+                      {config.hasDistrict && (
+                        <th className="py-3 px-4">{config.districtLabel ?? 'District'}</th>
+                      )}
+                      {config.hasConstituent && (
+                        <th className="py-3 px-4">{config.constituentLabel ?? 'Constituent'}</th>
+                      )}
+                      <th className="py-3 px-4">{config.tableNameHeader}</th>
+                      {!config.hideRole && <th className="py-3 px-4">{config.tableRoleHeader}</th>}
+                      <th className="py-3 px-4 w-32 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-sm">
+                    {displayedEntries.map((entry, index) => {
+                      const isEditing = editingId === entry.id;
+                      const editable = canModify(entry);
+                      const isConfirmingDelete = confirmDeleteId === entry.id;
 
                   return (
                     <tr key={entry.id} className="hover:bg-slate-50/80 transition-colors">
@@ -1341,6 +978,27 @@ const CommitteeSectionCard: React.FC<SectionCardProps> = ({
               </tbody>
             </table>
           </div>
+            )}
+
+            {remainingCount > 0 && (
+              <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit((prev) => prev + 100)}
+                  className="rounded-lg border border-emerald-300 bg-white hover:bg-emerald-50 text-[#042411] text-xs font-semibold px-4 py-2 transition-colors"
+                >
+                  Show {Math.min(100, remainingCount)} More ({remainingCount} remaining)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit(filteredEntries.length)}
+                  className="text-xs font-medium text-emerald-800 hover:underline px-2 py-2"
+                >
+                  Show All {filteredEntries.length}
+                </button>
+              </div>
+            )}
+          </div>
         )}
       </div>
     </>
@@ -1368,21 +1026,106 @@ const CommitteeSectionCard: React.FC<SectionCardProps> = ({
 };
 
 export const DelegatesManager: React.FC<Props> = ({
+  committeeEntries,
+  committeeLoading,
+  committeeLoadError,
+  persistedEntryIds,
+  onHidePdfEntry,
   currentUserUid,
   currentUserRole,
   onAudit,
 }) => {
-  const [entries, setEntries] = useState<CommitteeEntryRecord[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [localEntries, setLocalEntries] = useState<CommitteeEntryRecord[]>([]);
+  const [localLoading, setLocalLoading] = useState(true);
+  const [localLoadError, setLocalLoadError] = useState<string | null>(null);
+  const [syncingPdf, setSyncingPdf] = useState(false);
+  const [syncProgress, setSyncProgress] = useState<string | null>(null);
+  const [syncMessage, setSyncMessage] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  const isControlled = committeeEntries !== undefined;
+  const entries = isControlled ? committeeEntries : localEntries;
+  const loading = isControlled ? (committeeLoading ?? false) : localLoading;
+  const loadError = isControlled ? (committeeLoadError ?? null) : localLoadError;
 
   const isAdmin = currentUserRole === 'super_admin';
 
+  const unsyncedPdfEntries = useMemo(() => {
+    if (!persistedEntryIds) return [];
+    const activeIds = new Set(entries.map((item) => item.id));
+    return PDF_DELEGATE_ALLOCATION.filter(
+      (item) => activeIds.has(item.id) && !persistedEntryIds.has(item.id)
+    );
+  }, [entries, persistedEntryIds]);
+
+  const handleSyncPdfToDatabase = async () => {
+    if (syncingPdf || unsyncedPdfEntries.length === 0) return;
+    setSyncingPdf(true);
+    setSyncMessage(null);
+    const total = unsyncedPdfEntries.length;
+    const chunkSize = 400;
+    let written = 0;
+
+    try {
+      for (let i = 0; i < total; i += chunkSize) {
+        const chunk = unsyncedPdfEntries.slice(i, i + chunkSize);
+        const batch = writeBatch(db);
+        for (const item of chunk) {
+          const payload: Record<string, unknown> = {
+            id: item.id,
+            campaignId: CAMPAIGN_ID,
+            section: item.section,
+            fullName: item.fullName,
+            role: item.role,
+            ownerId: currentUserUid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          if (item.region) payload.region = item.region;
+          if (item.district) payload.district = item.district;
+          if (item.constituent) payload.constituent = item.constituent;
+          batch.set(doc(db, COLLECTION_NAME, item.id), payload);
+        }
+        setSyncProgress(`Saving ${Math.min(i + chunk.length, total)} / ${total}...`);
+        await batch.commit();
+        written += chunk.length;
+      }
+
+      setSyncMessage({
+        type: 'success',
+        text: `Saved ${written.toLocaleString()} official PDF delegate entries to the database.`,
+      });
+      try {
+        await onAudit(
+          'SYNC_PDF_DELEGATES',
+          `Synced ${written} official PDF delegate entries to ${COLLECTION_NAME}`.slice(0, 295)
+        );
+      } catch {
+        // non-blocking audit log
+      }
+    } catch (err) {
+      setSyncMessage({
+        type: 'error',
+        text: getReadableError(
+          err,
+          `Saved ${written} of ${total} entries before encountering an error.`
+        ),
+      });
+    } finally {
+      setSyncProgress(null);
+      setSyncingPdf(false);
+    }
+  };
+
   useEffect(() => {
+    if (isControlled) return;
+
     const q = query(
       collection(db, COLLECTION_NAME),
       where('campaignId', '==', CAMPAIGN_ID),
-      limit(1000)
+      limit(2000)
     );
 
     const unsubscribe = onSnapshot(
@@ -1407,22 +1150,24 @@ export const DelegatesManager: React.FC<Props> = ({
           })
           .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 
-        setEntries(items);
-        setLoadError(null);
-        setLoading(false);
+        setLocalEntries(items);
+        setLocalLoadError(null);
+        setLocalLoading(false);
       },
       (err) => {
-        setLoading(false);
+        setLocalLoading(false);
         try {
           handleFirestoreError(err, OperationType.LIST, COLLECTION_NAME);
         } catch (wrappedErr) {
-          setLoadError(getReadableError(wrappedErr, 'Failed to load National Delegate entries.'));
+          setLocalLoadError(
+            getReadableError(wrappedErr, 'Failed to load National Delegate entries.')
+          );
         }
       }
     );
 
     return () => unsubscribe();
-  }, []);
+  }, [isControlled]);
 
   const entriesBySection = useMemo(() => {
     const grouped: Record<string, CommitteeEntryRecord[]> = {};
@@ -1446,12 +1191,52 @@ export const DelegatesManager: React.FC<Props> = ({
 
   return (
     <div className="space-y-6">
-      {/* Page Title */}
-      <header className="pt-1">
-        <h1 className="font-display text-3xl font-bold text-white tracking-tight">
-          National Delegate
-        </h1>
+      {/* Page Title & Actions */}
+      <header className="pt-1 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div className="space-y-1">
+          <h1 className="font-display text-3xl font-bold text-white tracking-tight">
+            National Delegate
+          </h1>
+          <p className="text-sm text-emerald-100/80">
+            {entries.length.toLocaleString()} delegates allocated across {DELEGATE_SECTIONS.length}{' '}
+            sections from the official 42-page conference list.
+          </p>
+        </div>
+
+        {persistedEntryIds && unsyncedPdfEntries.length > 0 && (
+          <button
+            type="button"
+            onClick={handleSyncPdfToDatabase}
+            disabled={syncingPdf}
+            className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#FBBF24] hover:bg-amber-300 disabled:opacity-60 text-[#042411] font-semibold text-sm px-4 py-2.5 transition-colors whitespace-nowrap shrink-0"
+          >
+            {syncingPdf ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                {syncProgress ?? 'Syncing...'}
+              </>
+            ) : (
+              <>
+                <CloudUpload className="w-4 h-4" />
+                Sync List to Database ({unsyncedPdfEntries.length.toLocaleString()})
+              </>
+            )}
+          </button>
+        )}
       </header>
+
+      {syncMessage && (
+        <div
+          role={syncMessage.type === 'error' ? 'alert' : 'status'}
+          className={`rounded-lg border px-4 py-3 text-sm font-medium ${
+            syncMessage.type === 'error'
+              ? 'border-red-300 bg-red-50 text-red-800'
+              : 'border-emerald-300 bg-emerald-50 text-emerald-900'
+          }`}
+        >
+          {syncMessage.text}
+        </div>
+      )}
 
       {/* Delegate Committee Sections */}
       {DELEGATE_SECTIONS.map((config) => {
@@ -1525,6 +1310,8 @@ export const DelegatesManager: React.FC<Props> = ({
                       loadError={loadError}
                       currentUserUid={currentUserUid}
                       isAdmin={isAdmin}
+                      persistedEntryIds={persistedEntryIds}
+                      onHidePdfEntry={onHidePdfEntry}
                       onAudit={onAudit}
                       embedded
                       subLabel={sub.label}
@@ -1545,6 +1332,8 @@ export const DelegatesManager: React.FC<Props> = ({
             loadError={loadError}
             currentUserUid={currentUserUid}
             isAdmin={isAdmin}
+            persistedEntryIds={persistedEntryIds}
+            onHidePdfEntry={onHidePdfEntry}
             onAudit={onAudit}
           />
         );

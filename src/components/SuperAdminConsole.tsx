@@ -20,6 +20,14 @@ import {
 } from '../lib/campaignService';
 import type { DelegateMergeSettings } from '../data/slpp14thDelegates';
 import type { OfficialMatchLookup } from '../lib/delegateInsights';
+import {
+  countNationalDelegatesForArea,
+  findNationalDelegateByName,
+  getEntryDisplayCategory,
+  summarizeNationalDelegates,
+  type CommitteeEntryRecord,
+  type NationalDelegatesSummary,
+} from '../lib/nationalDelegates';
 import { formatTimestamp } from '../lib/firebase';
 import type {
   AuditLogEntry,
@@ -37,6 +45,8 @@ import type {
 interface Props {
   users: UserAccount[];
   delegates?: DelegateRecord[];
+  nationalDelegates?: CommitteeEntryRecord[];
+  nationalSummary?: NationalDelegatesSummary;
   territories: TerritoryUnit[];
   auditLogs: AuditLogEntry[];
   settings: CampaignSettings;
@@ -58,6 +68,8 @@ type AdminTab = 'users' | 'territories' | 'settings' | 'logs';
 export const SuperAdminConsole: React.FC<Props> = ({
   users,
   delegates = [],
+  nationalDelegates = [],
+  nationalSummary,
   territories,
   auditLogs,
   settings,
@@ -74,6 +86,8 @@ export const SuperAdminConsole: React.FC<Props> = ({
   onAudit,
 }) => {
   const [tab, setTab] = useState<AdminTab>('users');
+  const resolvedNationalSummary =
+    nationalSummary ?? summarizeNationalDelegates(nationalDelegates);
 
   // Territory Builder State
   const [level, setLevel] = useState<TerritoryLevel>('zone');
@@ -296,6 +310,9 @@ export const SuperAdminConsole: React.FC<Props> = ({
                   const rosterMatch = !officialMatch
                     ? matchLookup?.getRosterMatchForName(u.displayName)
                     : undefined;
+                  const nationalMatch = !officialMatch && !rosterMatch
+                    ? findNationalDelegateByName(nationalDelegates, u.displayName)
+                    : undefined;
                   return (
                     <tr key={u.uid} className="hover:bg-emerald-50/40">
                       <td className="py-3 px-4">
@@ -312,6 +329,11 @@ export const SuperAdminConsole: React.FC<Props> = ({
                         {rosterMatch && (
                           <div className="text-[11px] text-emerald-700 mt-0.5">
                             Roster Delegate · {rosterMatch.position}
+                          </div>
+                        )}
+                        {nationalMatch && (
+                          <div className="text-[11px] text-emerald-700 mt-0.5">
+                            National Delegate · {getEntryDisplayCategory(nationalMatch)}
                           </div>
                         )}
                       </td>
@@ -573,6 +595,10 @@ export const SuperAdminConsole: React.FC<Props> = ({
                     : t.level === 'district'
                       ? matchLookup?.countOfficialForDistrict(t.name)
                       : undefined;
+                const nationalCount =
+                  t.level === 'region' || t.level === 'district'
+                    ? countNationalDelegatesForArea(resolvedNationalSummary, t.level, t.name)
+                    : undefined;
                 return (
                 <div
                   key={t.id}
@@ -585,6 +611,9 @@ export const SuperAdminConsole: React.FC<Props> = ({
                     </div>
                     <div className="text-slate-500 capitalize">
                       {t.level} · Roster: {rosterCount}
+                      {typeof nationalCount === 'number'
+                        ? ` · National Delegates: ${nationalCount}`
+                        : ''}
                       {officialStats
                         ? ` · 14th NDC: ${officialStats.matched}/${officialStats.total}`
                         : ''}{' '}
@@ -919,6 +948,11 @@ export const SuperAdminConsole: React.FC<Props> = ({
                 {settings.autoExportLogThreshold} new audit events accumulate. Delegate events logged:{' '}
                 <span className="font-mono font-semibold text-slate-700">
                   {auditLogs.filter((l) => l.category === 'delegate').length}
+                </span>
+                {' · '}National Delegate entries:{' '}
+                <span className="font-mono font-semibold text-slate-700">
+                  {resolvedNationalSummary.total} ({resolvedNationalSummary.sectionsWithData}/
+                  {resolvedNationalSummary.totalSections} sections)
                 </span>
                 .
               </p>

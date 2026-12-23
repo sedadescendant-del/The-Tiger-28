@@ -12,7 +12,6 @@ export const db = initializeFirestore(
   app,
   {
     experimentalAutoDetectLongPolling: true,
-    experimentalLongPollingOptions: { timeoutSeconds: 20 },
     ignoreUndefinedProperties: true,
   },
   firebaseConfig.firestoreDatabaseId
@@ -93,34 +92,25 @@ async function isFirestoreEndpointReachable(): Promise<boolean> {
 export function testFirestoreConnection(): Promise<boolean> {
   if (connectionTestPromise) return connectionTestPromise;
 
-  const attempt = async (): Promise<boolean> => {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-    return true;
-  };
-
   connectionTestPromise = (async () => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      return false;
+    }
+
     try {
-      return await attempt();
+      await getDocFromServer(doc(db, 'test', 'connection'));
+      return true;
     } catch (error) {
       const msg = error instanceof Error ? error.message.toLowerCase() : '';
       const isOffline = msg.includes('the client is offline') || msg.includes('unavailable');
       if (isOffline) {
-        await new Promise((resolve) => setTimeout(resolve, 2000));
-        try {
-          return await attempt();
-        } catch (retryError) {
-          const retryMsg = retryError instanceof Error ? retryError.message.toLowerCase() : '';
-          if (retryMsg.includes('the client is offline')) {
-            const reachable = await isFirestoreEndpointReachable();
-            if (!reachable) {
-              console.error('Please check your Firebase configuration.');
-            } else {
-              console.warn(
-                'Firestore connection probe timed out; backend is reachable and SDK will reconnect automatically.'
-              );
-            }
-          }
-          return false;
+        const reachable = await isFirestoreEndpointReachable();
+        if (!reachable) {
+          console.error('Please check your Firebase configuration.');
+        } else {
+          console.warn(
+            'Firestore connection probe timed out; backend is reachable and SDK will reconnect automatically.'
+          );
         }
       }
       return false;

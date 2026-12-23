@@ -11,6 +11,11 @@ import {
 import { resolveTerritoryForOfficialEntry } from '../data/slpp14thDelegates';
 import { createDonation, updateDonationStatus } from '../lib/campaignService';
 import type { OfficialMatchLookup } from '../lib/delegateInsights';
+import {
+  findNationalDelegateByName,
+  getEntryDisplayCategory,
+  type CommitteeEntryRecord,
+} from '../lib/nationalDelegates';
 import { formatTimestamp } from '../lib/firebase';
 import type {
   CampaignSettings,
@@ -27,6 +32,7 @@ import type {
 interface Props {
   donations: DonationRecord[];
   delegates?: DelegateRecord[];
+  nationalDelegates?: CommitteeEntryRecord[];
   territories: TerritoryUnit[];
   settings: CampaignSettings;
   currentUserUid: string;
@@ -44,6 +50,7 @@ interface Props {
 export const DonationsTracker: React.FC<Props> = ({
   donations,
   delegates = [],
+  nationalDelegates = [],
   territories,
   settings,
   currentUserUid,
@@ -84,20 +91,20 @@ export const DonationsTracker: React.FC<Props> = ({
   const flaggedCount = donations.filter((d) => d.status === 'flagged').length;
 
   const delegateMatchedDonations = useMemo(() => {
-    if (!matchLookup) return { count: 0, total: 0 };
     let count = 0;
     let total = 0;
     for (const d of donations) {
       if (
-        matchLookup.getOfficialMatchForName(d.donorName) ||
-        matchLookup.getRosterMatchForName(d.donorName)
+        matchLookup?.getOfficialMatchForName(d.donorName) ||
+        matchLookup?.getRosterMatchForName(d.donorName) ||
+        findNationalDelegateByName(nationalDelegates, d.donorName)
       ) {
         count += 1;
         total += d.amount;
       }
     }
     return { count, total };
-  }, [donations, matchLookup]);
+  }, [donations, matchLookup, nationalDelegates]);
 
   const modalOfficialMatch = useMemo(() => {
     if (!modalOpen || !matchLookup || donorName.trim().length < 3) return undefined;
@@ -318,6 +325,9 @@ export const DonationsTracker: React.FC<Props> = ({
                 const rosterMatch = !officialMatch
                   ? matchLookup?.getRosterMatchForName(d.donorName)
                   : undefined;
+                const nationalMatch = !officialMatch && !rosterMatch
+                  ? findNationalDelegateByName(nationalDelegates, d.donorName)
+                  : undefined;
                 return (
                 <tr key={d.id} className="hover:bg-emerald-50/40 transition-colors">
                   <td className="py-3 px-4 font-mono font-semibold text-slate-900 whitespace-nowrap">
@@ -335,6 +345,11 @@ export const DonationsTracker: React.FC<Props> = ({
                     {rosterMatch && (
                       <div className="text-[11px] font-semibold text-emerald-700 mt-0.5">
                         Delegate · {rosterMatch.position}
+                      </div>
+                    )}
+                    {nationalMatch && (
+                      <div className="text-[11px] font-semibold text-emerald-700 mt-0.5">
+                        National Delegate · {getEntryDisplayCategory(nationalMatch)}
                       </div>
                     )}
                   </td>

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   BarChart,
   Bar,
@@ -9,13 +9,16 @@ import {
   ResponsiveContainer,
   AreaChart,
   Area,
+  Legend,
 } from 'recharts';
 import {
   Activity,
+  ArrowRight,
   CheckCircle2,
   FileSpreadsheet,
   FileText,
   GitMerge,
+  Loader2,
   MapPin,
   Users,
   Wallet,
@@ -29,10 +32,19 @@ import type {
   TerritoryUnit,
 } from '../types/campaign';
 import type { OfficialMatchLookup } from '../lib/delegateInsights';
+import {
+  countNationalDelegatesForArea,
+  summarizeNationalDelegates,
+  type CommitteeEntryRecord,
+  type NationalDelegatesSummary,
+} from '../lib/nationalDelegates';
 import { formatTimestamp, toIsoString } from '../lib/firebase';
 
 interface Props {
   delegates: DelegateRecord[];
+  nationalDelegates?: CommitteeEntryRecord[];
+  nationalSummary?: NationalDelegatesSummary;
+  nationalDelegatesLoading?: boolean;
   donations: DonationRecord[];
   territories: TerritoryUnit[];
   checkIns: GpsCheckIn[];
@@ -40,6 +52,7 @@ interface Props {
   filter: TerritoryFilter;
   matchLookup?: OfficialMatchLookup;
   showVerifiedBadges?: boolean;
+  onOpenDelegates?: () => void;
   onOpenDelegatesMerge?: () => void;
   onExportPdf: () => void;
   onExportExcel: () => void;
@@ -47,6 +60,9 @@ interface Props {
 
 export const AnalyticsDashboard: React.FC<Props> = ({
   delegates,
+  nationalDelegates = [],
+  nationalSummary,
+  nationalDelegatesLoading = false,
   donations,
   territories,
   checkIns,
@@ -54,10 +70,16 @@ export const AnalyticsDashboard: React.FC<Props> = ({
   filter,
   matchLookup,
   showVerifiedBadges = true,
+  onOpenDelegates,
   onOpenDelegatesMerge,
   onExportPdf,
   onExportExcel,
 }) => {
+  const summary = useMemo(
+    () => nationalSummary ?? summarizeNationalDelegates(nationalDelegates),
+    [nationalSummary, nationalDelegates]
+  );
+
   const regions = territories.filter((t) => t.level === 'region');
   const zones = territories.filter(
     (t) =>
@@ -80,20 +102,36 @@ export const AnalyticsDashboard: React.FC<Props> = ({
     ? Math.min(100, Math.round((verifiedTotal / settings.fundraisingGoal) * 100))
     : 0;
 
-  // Regional Chart Data
+  // Regional Chart Data (combines National Delegate summary with grassroots roster & zones)
   const regionChartData = regions.map((reg) => {
     const regDelegates = delegates.filter((d) => d.regionId === reg.id).length;
+    const regNational = countNationalDelegatesForArea(summary, 'region', reg.name);
     const regZones = territories.filter((t) => t.level === 'zone' && t.regionId === reg.id);
     const regDon = verifiedDonations
       .filter((d) => d.regionId === reg.id)
       .reduce((s, d) => s + d.amount, 0);
     return {
       name: reg.name.replace(' Region', ''),
+      nationalDelegates: regNational,
       delegates: regDelegates,
       zones: regZones.length,
       donationsK: Math.round(regDon / 100) / 10,
     };
   });
+
+  const sectionChartData = useMemo(
+    () =>
+      summary.sections.map((s) => ({
+        name: s.shortLabel,
+        count: s.count,
+      })),
+    [summary.sections]
+  );
+
+  const maxSectionCount = useMemo(
+    () => Math.max(1, ...summary.sections.map((s) => s.count)),
+    [summary.sections]
+  );
 
   // Donation Trend Data (grouped by day)
   const dailyBuckets: Record<string, { day: string; verified: number; pending: number }> = {};
@@ -165,16 +203,15 @@ export const AnalyticsDashboard: React.FC<Props> = ({
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="bg-white text-slate-900 rounded-xl border border-emerald-200 p-5">
           <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-2">
-            <span>Grassroots Delegates</span>
+            <span>National Delegates</span>
             <Users className="w-4 h-4 text-emerald-700" />
           </div>
           <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums">
-            {delegates.length}
+            {nationalDelegatesLoading ? '—' : summary.total.toLocaleString()}
           </div>
           <p className="text-xs text-slate-500 mt-1.5">
-            {delegates.filter((d) => d.status === 'on_field').length} on field ·{' '}
-            {delegates.filter((d) => d.status === 'active').length} standby
-            {matchLookup && showVerifiedBadges && ` · ${verifiedRosterCount} 14th NDC`}
+            {summary.sectionsWithData} / {summary.totalSections} sections active ·{' '}
+            {delegates.length} grassroots roster
           </p>
         </div>
 
@@ -218,15 +255,262 @@ export const AnalyticsDashboard: React.FC<Props> = ({
         </div>
       </div>
 
+      {/* Live National Delegate Page Summary */}
+      <section className="bg-white text-slate-900 rounded-xl border border-emerald-200 overflow-hidden shadow-sm">
+        <div className="bg-[#042411] text-emerald-50 px-5 sm:px-6 py-4 border-b border-emerald-800 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="font-display text-lg font-bold tracking-wide text-amber-300">
+              National Delegate Page Summary
+            </h3>
+            <p className="text-xs text-emerald-200/80 mt-0.5">
+              Live totals across all {summary.totalSections} sections recorded on the Delegate page
+            </p>
+          </div>
+          <div className="flex items-center gap-3">
+            {nationalDelegatesLoading ? (
+              <span className="inline-flex items-center gap-1.5 text-xs text-emerald-200/80">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                Syncing...
+              </span>
+            ) : (
+              <span className="font-mono text-sm font-bold text-white tabular-nums">
+                {summary.total.toLocaleString()} total
+              </span>
+            )}
+            {onOpenDelegates && (
+              <button
+                type="button"
+                onClick={onOpenDelegates}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#042411] text-xs font-bold transition-colors whitespace-nowrap shrink-0"
+              >
+                Open Delegate Page
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="p-5 sm:p-6 space-y-6">
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+            {/* Horizontal Bar Chart of All 12 Sections */}
+            <div className="xl:col-span-5 flex flex-col">
+              <div className="mb-3">
+                <h4 className="font-display font-bold text-sm text-slate-900">
+                  Distribution by Section
+                </h4>
+                <p className="text-xs text-slate-500">
+                  Recorded members across every Delegate page category
+                </p>
+              </div>
+              <div className="h-[360px] w-full">
+                {nationalDelegatesLoading ? (
+                  <div className="h-full flex items-center justify-center gap-2 text-xs text-slate-500">
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    Loading Delegate section totals...
+                  </div>
+                ) : (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={sectionChartData}
+                      layout="vertical"
+                      margin={{ top: 4, right: 20, left: 10, bottom: 4 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" horizontal={false} />
+                      <XAxis
+                        type="number"
+                        allowDecimals={false}
+                        tick={{ fontSize: 11, fill: '#475569' }}
+                      />
+                      <YAxis
+                        type="category"
+                        dataKey="name"
+                        width={96}
+                        tick={{ fontSize: 11, fill: '#334155' }}
+                      />
+                      <Tooltip
+                        contentStyle={{
+                          backgroundColor: '#052E16',
+                          borderColor: '#065F46',
+                          color: '#ECFDF5',
+                          borderRadius: '8px',
+                          fontSize: '12px',
+                        }}
+                      />
+                      <Bar
+                        dataKey="count"
+                        name="Entries"
+                        fill="#047857"
+                        radius={[0, 4, 4, 0]}
+                      />
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
+              </div>
+            </div>
+
+            {/* Detailed Section Breakdown Table */}
+            <div className="xl:col-span-7 overflow-x-auto rounded-lg border border-slate-200">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-600">
+                    <th className="py-2.5 px-3.5">Section</th>
+                    <th className="py-2.5 px-3.5 hidden sm:table-cell">Breakdown</th>
+                    <th className="py-2.5 px-3.5 text-right w-24">Total</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-xs">
+                  {summary.sections.map((sec) => {
+                    const widthPct = sec.count > 0 ? Math.max(4, Math.round((sec.count / maxSectionCount) * 100)) : 0;
+                    return (
+                      <tr key={sec.sectionKey} className="hover:bg-emerald-50/40 transition-colors">
+                        <td className="py-2.5 px-3.5">
+                          <div className="font-semibold text-slate-900 leading-snug">
+                            {sec.shortLabel}
+                          </div>
+                          <div className="mt-1 h-1.5 w-full max-w-[180px] bg-slate-100 rounded-full overflow-hidden">
+                            <div
+                              className="h-full bg-emerald-700"
+                              style={{ width: `${widthPct}%` }}
+                            />
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3.5 text-slate-600 hidden sm:table-cell">
+                          {sec.subBreakdown && sec.subBreakdown.length > 0 ? (
+                            <span className="font-mono text-[11px] tabular-nums">
+                              {sec.subBreakdown
+                                .map((sub) => `${sub.label}: ${sub.count}`)
+                                .join(' · ')}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">
+                              {sec.count === 0
+                                ? 'No entries yet'
+                                : `${sec.count} ${sec.count === 1 ? sec.itemSingular : sec.itemPlural}`}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3.5 text-right font-mono font-bold text-emerald-950 tabular-nums">
+                          {sec.count.toLocaleString()}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                <tfoot>
+                  <tr className="bg-emerald-50/70 border-t border-emerald-200 text-xs font-bold text-[#042411]">
+                    <td className="py-2.5 px-3.5" colSpan={2}>
+                      Total National Delegate Entries ({summary.sectionsWithData} of{' '}
+                      {summary.totalSections} sections populated)
+                    </td>
+                    <td className="py-2.5 px-3.5 text-right font-mono tabular-nums">
+                      {summary.total.toLocaleString()}
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </div>
+
+          {/* Secondary Breakdowns: Regions, Districts, Diaspora Countries, Organisations, Institutions */}
+          {(summary.byRegion.length > 0 ||
+            summary.byDistrict.length > 0 ||
+            summary.byCountry.length > 0 ||
+            summary.byOrganisation.length > 0 ||
+            summary.byInstitution.length > 0) && (
+            <div className="pt-4 border-t border-slate-100 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+              {summary.byRegion.length > 0 && (
+                <div className="rounded-lg bg-slate-50 border border-slate-200 p-4 space-y-2">
+                  <h4 className="text-[11px] font-semibold uppercase tracking-wider text-slate-600">
+                    By Region
+                  </h4>
+                  <div className="space-y-1.5 text-xs">
+                    {summary.byRegion.map((item) => (
+                      <div key={item.name} className="flex items-center justify-between gap-2">
+                        <span className="text-slate-700 truncate">{item.name}</span>
+                        <span className="font-mono font-semibold text-emerald-900 tabular-nums shrink-0">
+                          {item.count}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {summary.byDistrict.length > 0 && (
+                <div className="rounded-lg bg-slate-50 border border-slate-200 p-4 space-y-2">
+                  <h4 className="text-[11px] font-semibold uppercase tracking-wider text-slate-600">
+                    Top Districts
+                  </h4>
+                  <div className="space-y-1.5 text-xs">
+                    {summary.byDistrict.slice(0, 6).map((item) => (
+                      <div key={item.name} className="flex items-center justify-between gap-2">
+                        <span className="text-slate-700 truncate">{item.name}</span>
+                        <span className="font-mono font-semibold text-emerald-900 tabular-nums shrink-0">
+                          {item.count}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {summary.byCountry.length > 0 && (
+                <div className="rounded-lg bg-slate-50 border border-slate-200 p-4 space-y-2">
+                  <h4 className="text-[11px] font-semibold uppercase tracking-wider text-slate-600">
+                    Diaspora Countries
+                  </h4>
+                  <div className="space-y-1.5 text-xs">
+                    {summary.byCountry.slice(0, 6).map((item) => (
+                      <div key={item.name} className="flex items-center justify-between gap-2">
+                        <span className="text-slate-700 truncate">{item.name}</span>
+                        <span className="font-mono font-semibold text-emerald-900 tabular-nums shrink-0">
+                          {item.count}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {(summary.byOrganisation.length > 0 || summary.byInstitution.length > 0) && (
+                <div className="rounded-lg bg-slate-50 border border-slate-200 p-4 space-y-2">
+                  <h4 className="text-[11px] font-semibold uppercase tracking-wider text-slate-600">
+                    Organisations &amp; Institutions
+                  </h4>
+                  <div className="space-y-1.5 text-xs">
+                    {summary.byOrganisation.slice(0, 4).map((item) => (
+                      <div key={`org-${item.name}`} className="flex items-center justify-between gap-2">
+                        <span className="text-slate-700 truncate">{item.name}</span>
+                        <span className="font-mono font-semibold text-emerald-900 tabular-nums shrink-0">
+                          {item.count}
+                        </span>
+                      </div>
+                    ))}
+                    {summary.byInstitution.slice(0, 4).map((item) => (
+                      <div key={`inst-${item.name}`} className="flex items-center justify-between gap-2">
+                        <span className="text-slate-700 truncate">{item.name}</span>
+                        <span className="font-mono font-semibold text-amber-700 tabular-nums shrink-0">
+                          {item.count}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </section>
+
       {/* Charts Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="bg-white text-slate-900 rounded-xl border border-emerald-200 p-5">
           <div className="mb-4">
             <h3 className="font-display font-bold text-base text-slate-900">
-              Regional Mobilization & Zone Footprint
+              Regional Mobilization &amp; Zone Footprint
             </h3>
             <p className="text-xs text-slate-500">
-              Registered delegates vs configured operational zones per region
+              National Delegates, grassroots roster, and operational zones per region
             </p>
           </div>
           <div className="h-64 w-full">
@@ -249,7 +533,19 @@ export const AnalyticsDashboard: React.FC<Props> = ({
                       fontSize: '12px',
                     }}
                   />
-                  <Bar dataKey="delegates" name="Delegates" fill="#059669" radius={[4, 4, 0, 0]} />
+                  <Legend wrapperStyle={{ fontSize: '11px' }} />
+                  <Bar
+                    dataKey="nationalDelegates"
+                    name="National Delegates"
+                    fill="#047857"
+                    radius={[4, 4, 0, 0]}
+                  />
+                  <Bar
+                    dataKey="delegates"
+                    name="Grassroots Roster"
+                    fill="#34d399"
+                    radius={[4, 4, 0, 0]}
+                  />
                   <Bar dataKey="zones" name="Zones" fill="#d97706" radius={[4, 4, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
