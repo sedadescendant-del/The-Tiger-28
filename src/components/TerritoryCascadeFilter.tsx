@@ -1,9 +1,16 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { RotateCcw } from 'lucide-react';
+import {
+  buildDelegateTerritoryHierarchy,
+  type CommitteeEntryRecord,
+  type DelegateTerritoryHierarchy,
+} from '../lib/nationalDelegates';
 import type { TerritoryFilter, TerritoryUnit } from '../types/campaign';
 
 interface Props {
   territories: TerritoryUnit[];
+  nationalDelegates?: CommitteeEntryRecord[];
+  hierarchy?: DelegateTerritoryHierarchy;
   filter: TerritoryFilter;
   onChange: (next: TerritoryFilter) => void;
   compact?: boolean;
@@ -19,34 +26,38 @@ export const EMPTY_TERRITORY_FILTER: TerritoryFilter = {
 
 export const TerritoryCascadeFilter: React.FC<Props> = ({
   territories,
+  nationalDelegates = [],
+  hierarchy: hierarchyProp,
   filter,
   onChange,
   compact = false,
 }) => {
-  const regions = territories.filter((t) => t.level === 'region');
-  const districts = territories.filter(
-    (t) => t.level === 'district' && (!filter.regionId || t.regionId === filter.regionId)
+  const hierarchy = useMemo(
+    () => hierarchyProp ?? buildDelegateTerritoryHierarchy(nationalDelegates, territories),
+    [hierarchyProp, nationalDelegates, territories]
   );
-  const constituents = territories.filter(
-    (t) =>
-      t.level === 'constituent' &&
-      (!filter.regionId || t.regionId === filter.regionId) &&
-      (!filter.districtId || t.districtId === filter.districtId)
+
+  const regions = hierarchy.regions;
+  const districts = hierarchy.districts.filter(
+    (d) => !filter.regionId || d.regionId === filter.regionId
   );
-  const sections = territories.filter(
-    (t) =>
-      t.level === 'section' &&
-      (!filter.regionId || t.regionId === filter.regionId) &&
-      (!filter.districtId || t.districtId === filter.districtId) &&
-      (!filter.constituentId || t.constituentId === filter.constituentId)
+  const constituents = hierarchy.constituents.filter(
+    (c) =>
+      (!filter.regionId || c.regionId === filter.regionId) &&
+      (!filter.districtId || c.districtId === filter.districtId)
   );
-  const zones = territories.filter(
-    (t) =>
-      t.level === 'zone' &&
-      (!filter.regionId || t.regionId === filter.regionId) &&
-      (!filter.districtId || t.districtId === filter.districtId) &&
-      (!filter.constituentId || t.constituentId === filter.constituentId) &&
-      (!filter.sectionId || t.sectionId === filter.sectionId)
+  const wards = hierarchy.wards.filter(
+    (w) =>
+      (!filter.regionId || w.regionId === filter.regionId) &&
+      (!filter.districtId || w.districtId === filter.districtId) &&
+      (!filter.constituentId || w.constituentId === filter.constituentId)
+  );
+  const zones = hierarchy.zones.filter(
+    (z) =>
+      (!filter.regionId || z.regionId === filter.regionId) &&
+      (!filter.districtId || z.districtId === filter.districtId) &&
+      (!filter.constituentId || z.constituentId === filter.constituentId) &&
+      (!filter.sectionId || z.sectionId === filter.sectionId)
   );
 
   const hasFilter = Boolean(
@@ -68,7 +79,7 @@ export const TerritoryCascadeFilter: React.FC<Props> = ({
             Territorial Command Hierarchy
           </h3>
           <p className="text-xs text-emerald-200/70">
-            Region · District · Constituent · Section · Zone
+            Region · District · Constituent · Ward · Zone
           </p>
         </div>
         {hasFilter && (
@@ -111,6 +122,7 @@ export const TerritoryCascadeFilter: React.FC<Props> = ({
             {regions.map((r) => (
               <option key={r.id} value={r.id}>
                 {r.name}
+                {r.delegateCount > 0 ? ` (${r.delegateCount})` : ''}
               </option>
             ))}
           </select>
@@ -137,6 +149,7 @@ export const TerritoryCascadeFilter: React.FC<Props> = ({
             {districts.map((d) => (
               <option key={d.id} value={d.id}>
                 {d.name}
+                {d.delegateCount > 0 ? ` (${d.delegateCount})` : ''}
               </option>
             ))}
           </select>
@@ -162,6 +175,7 @@ export const TerritoryCascadeFilter: React.FC<Props> = ({
             {constituents.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
+                {c.delegateCount > 0 ? ` (${c.delegateCount})` : ''}
               </option>
             ))}
           </select>
@@ -169,7 +183,7 @@ export const TerritoryCascadeFilter: React.FC<Props> = ({
 
         <div>
           <label className="block text-[11px] font-medium text-emerald-200/80 mb-1">
-            4. Section
+            4. Ward
           </label>
           <select
             value={filter.sectionId}
@@ -182,10 +196,10 @@ export const TerritoryCascadeFilter: React.FC<Props> = ({
             }
             className={selectClass}
           >
-            <option value="">All Sections ({sections.length})</option>
-            {sections.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
+            <option value="">All Wards ({wards.length})</option>
+            {wards.map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.name}
               </option>
             ))}
           </select>

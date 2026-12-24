@@ -13,6 +13,7 @@ import { createDonation, updateDonationStatus } from '../lib/campaignService';
 import type { OfficialMatchLookup } from '../lib/delegateInsights';
 import {
   findNationalDelegateByName,
+  formatTerritoryPath,
   getEntryDisplayCategory,
   type CommitteeEntryRecord,
 } from '../lib/nationalDelegates';
@@ -354,7 +355,7 @@ export const DonationsTracker: React.FC<Props> = ({
                     )}
                   </td>
                   <td className="py-3 px-4 text-slate-600 max-w-[220px] truncate">
-                    {d.territoryPath}
+                    {formatTerritoryPath(d.territoryPath)}
                   </td>
                   <td className="py-3 px-4 text-slate-700 whitespace-nowrap">{d.method}</td>
                   <td className="py-3 px-4 text-right font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap">

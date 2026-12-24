@@ -21,11 +21,15 @@ import {
 import type { DelegateMergeSettings } from '../data/slpp14thDelegates';
 import type { OfficialMatchLookup } from '../lib/delegateInsights';
 import {
+  buildDelegateTerritoryHierarchy,
   countNationalDelegatesForArea,
   findNationalDelegateByName,
+  formatTerritoryDisplayName,
+  formatTerritoryLevelLabel,
   getEntryDisplayCategory,
   summarizeNationalDelegates,
   type CommitteeEntryRecord,
+  type DelegateTerritoryHierarchy,
   type NationalDelegatesSummary,
 } from '../lib/nationalDelegates';
 import { formatTimestamp } from '../lib/firebase';
@@ -48,6 +52,7 @@ interface Props {
   nationalDelegates?: CommitteeEntryRecord[];
   nationalSummary?: NationalDelegatesSummary;
   territories: TerritoryUnit[];
+  hierarchy?: DelegateTerritoryHierarchy;
   auditLogs: AuditLogEntry[];
   settings: CampaignSettings;
   currentUserUid: string;
@@ -71,6 +76,7 @@ export const SuperAdminConsole: React.FC<Props> = ({
   nationalDelegates = [],
   nationalSummary,
   territories,
+  hierarchy,
   auditLogs,
   settings,
   currentUserUid,
@@ -86,8 +92,12 @@ export const SuperAdminConsole: React.FC<Props> = ({
   onAudit,
 }) => {
   const [tab, setTab] = useState<AdminTab>('users');
+  const [hierarchyView, setHierarchyView] = useState<'delegate_db' | 'firestore'>('delegate_db');
+  const [hierarchyLevelFilter, setHierarchyLevelFilter] = useState<TerritoryLevel | 'all'>('all');
   const resolvedNationalSummary =
     nationalSummary ?? summarizeNationalDelegates(nationalDelegates);
+  const resolvedHierarchy =
+    hierarchy ?? buildDelegateTerritoryHierarchy(nationalDelegates, territories);
 
   // Territory Builder State
   const [level, setLevel] = useState<TerritoryLevel>('zone');
@@ -121,15 +131,15 @@ export const SuperAdminConsole: React.FC<Props> = ({
   const [settingsMsg, setSettingsMsg] = useState('');
   const [exportBusy, setExportBusy] = useState(false);
 
-  const regions = territories.filter((t) => t.level === 'region');
-  const districts = territories.filter(
-    (t) => t.level === 'district' && (!tRegionId || t.regionId === tRegionId)
+  const regions = resolvedHierarchy.regions;
+  const districts = resolvedHierarchy.districts.filter(
+    (d) => !tRegionId || d.regionId === tRegionId
   );
-  const constituents = territories.filter(
-    (t) => t.level === 'constituent' && (!tDistrictId || t.districtId === tDistrictId)
+  const constituents = resolvedHierarchy.constituents.filter(
+    (c) => !tDistrictId || c.districtId === tDistrictId
   );
-  const sections = territories.filter(
-    (t) => t.level === 'section' && (!tConstituentId || t.constituentId === tConstituentId)
+  const wards = resolvedHierarchy.wards.filter(
+    (w) => !tConstituentId || w.constituentId === tConstituentId
   );
 
   const handleRoleUpdate = (u: UserAccount, nextRole: UserRole, nextStatus: UserStatus) => {
@@ -164,8 +174,9 @@ export const SuperAdminConsole: React.FC<Props> = ({
     if (level === 'section') parentId = tConstituentId;
     if (level === 'zone') parentId = tSectionId;
 
+    const levelLabel = formatTerritoryLevelLabel(level);
     if (level !== 'region' && !parentId) {
-      setTError(`Please select the parent unit for this ${level}.`);
+      setTError(`Please select the parent unit for this ${levelLabel.toLowerCase()}.`);
       return;
     }
 
@@ -189,7 +200,7 @@ export const SuperAdminConsole: React.FC<Props> = ({
         targetVolunteers: Number(tTarget) || 0,
         createdBy: currentUserUid,
       });
-      await onAudit('TERRITORY_ADDED', `Created ${level} "${tName}" (${tCode}).`, 'territory');
+      await onAudit('TERRITORY_ADDED', `Created ${levelLabel} "${tName}" (${tCode}).`, 'territory');
       setTName('');
       setTCode('');
     } catch (err) {
@@ -419,7 +430,7 @@ export const SuperAdminConsole: React.FC<Props> = ({
                 <option value="region">1. Region</option>
                 <option value="district">2. District</option>
                 <option value="constituent">3. Constituent</option>
-                <option value="section">4. Section</option>
+                <option value="section">4. Ward</option>
                 <option value="zone">5. Zone</option>
               </select>
             </div>
@@ -440,7 +451,7 @@ export const SuperAdminConsole: React.FC<Props> = ({
                   <option value="">Parent Region</option>
                   {regions.map((r) => (
                     <option key={r.id} value={r.id}>
-                      {r.name}
+                      {r.name} ({r.delegateCount})
                     </option>
                   ))}
                 </select>
@@ -459,7 +470,7 @@ export const SuperAdminConsole: React.FC<Props> = ({
                     <option value="">Parent District</option>
                     {districts.map((d) => (
                       <option key={d.id} value={d.id}>
-                        {d.name}
+                        {d.name} ({d.delegateCount})
                       </option>
                     ))}
                   </select>
@@ -478,7 +489,7 @@ export const SuperAdminConsole: React.FC<Props> = ({
                     <option value="">Parent Constituent</option>
                     {constituents.map((c) => (
                       <option key={c.id} value={c.id}>
-                        {c.name}
+                        {c.name} ({c.delegateCount})
                       </option>
                     ))}
                   </select>
@@ -491,10 +502,10 @@ export const SuperAdminConsole: React.FC<Props> = ({
                     onChange={(e) => setTSectionId(e.target.value)}
                     className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
                   >
-                    <option value="">Parent Section</option>
-                    {sections.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name}
+                    <option value="">Parent Ward</option>
+                    {wards.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {formatTerritoryDisplayName(w.name)}
                       </option>
                     ))}
                   </select>
@@ -574,74 +585,235 @@ export const SuperAdminConsole: React.FC<Props> = ({
           </form>
 
           <div className="lg:col-span-2 bg-white text-slate-900 rounded-xl border border-emerald-200 overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-100">
-              <h3 className="font-display font-bold text-base text-slate-900">
-                Configured Hierarchy ({territories.length} Units)
-              </h3>
-            </div>
-            <div className="max-h-[480px] overflow-y-auto divide-y divide-slate-100">
-              {territories.map((t) => {
-                const rosterCount = delegates.filter(
-                  (d) =>
-                    (t.level === 'region' && d.regionId === t.id) ||
-                    (t.level === 'district' && d.districtId === t.id) ||
-                    (t.level === 'constituent' && d.constituentId === t.id) ||
-                    (t.level === 'section' && d.sectionId === t.id) ||
-                    (t.level === 'zone' && d.zoneId === t.id)
-                ).length;
-                const officialStats =
-                  t.level === 'region'
-                    ? matchLookup?.countOfficialForRegion(t.name)
-                    : t.level === 'district'
-                      ? matchLookup?.countOfficialForDistrict(t.name)
-                      : undefined;
-                const nationalCount =
-                  t.level === 'region' || t.level === 'district'
-                    ? countNationalDelegatesForArea(resolvedNationalSummary, t.level, t.name)
-                    : undefined;
-                return (
-                <div
-                  key={t.id}
-                  className="px-5 py-3 flex items-center justify-between gap-3 text-xs hover:bg-emerald-50/40"
+            <div className="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="font-display font-bold text-base text-slate-900">
+                  {hierarchyView === 'delegate_db'
+                    ? 'Delegate Database Territorial Hierarchy'
+                    : `Firestore Territory Units (${territories.length})`}
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  {resolvedHierarchy.regions.length} Regions · {resolvedHierarchy.districts.length}{' '}
+                  Districts · {resolvedHierarchy.constituents.length} Constituents ·{' '}
+                  {resolvedHierarchy.wards.length} Wards · {resolvedHierarchy.zones.length} Zones
+                </p>
+              </div>
+              <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setHierarchyView('delegate_db')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                    hierarchyView === 'delegate_db'
+                      ? 'bg-emerald-900 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
                 >
-                  <div>
-                    <div className="font-semibold text-slate-900">
-                      {t.name}{' '}
-                      <span className="font-mono text-slate-500 font-normal">({t.code})</span>
-                    </div>
-                    <div className="text-slate-500 capitalize">
-                      {t.level} · Roster: {rosterCount}
-                      {typeof nationalCount === 'number'
-                        ? ` · National Delegates: ${nationalCount}`
-                        : ''}
-                      {officialStats
-                        ? ` · 14th NDC: ${officialStats.matched}/${officialStats.total}`
-                        : ''}{' '}
-                      · Target: {t.targetVolunteers} ·{' '}
-                      <span className="font-mono">
-                        {t.lat.toFixed(4)}, {t.lng.toFixed(4)}
-                      </span>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await deleteTerritoryUnit(t.id);
-                      await onAudit(
-                        'TERRITORY_DELETED',
-                        `Removed ${t.level} "${t.name}".`,
-                        'territory'
-                      );
-                    }}
-                    className="p-1.5 rounded text-slate-400 hover:text-red-600 hover:bg-red-50"
-                    aria-label={`Delete ${t.name}`}
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-                );
-              })}
+                  Delegate DB Hierarchy
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHierarchyView('firestore')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                    hierarchyView === 'firestore'
+                      ? 'bg-emerald-900 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Firestore Units ({territories.length})
+                </button>
+              </div>
             </div>
+
+            {hierarchyView === 'delegate_db' ? (
+              <div>
+                <div className="px-5 py-2.5 bg-slate-50 border-b border-slate-100 flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: 'all', label: 'All Tiers' },
+                      { id: 'region', label: `Regions (${resolvedHierarchy.regions.length})` },
+                      { id: 'district', label: `Districts (${resolvedHierarchy.districts.length})` },
+                      {
+                        id: 'constituent',
+                        label: `Constituents (${resolvedHierarchy.constituents.length})`,
+                      },
+                      { id: 'section', label: `Wards (${resolvedHierarchy.wards.length})` },
+                      { id: 'zone', label: `Zones (${resolvedHierarchy.zones.length})` },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setHierarchyLevelFilter(f.id)}
+                      className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors ${
+                        hierarchyLevelFilter === f.id
+                          ? 'bg-emerald-100 text-emerald-900 border border-emerald-300'
+                          : 'text-slate-600 hover:bg-slate-200/70 border border-transparent'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="max-h-[440px] overflow-y-auto divide-y divide-slate-100">
+                  {[
+                    ...resolvedHierarchy.regions,
+                    ...resolvedHierarchy.districts,
+                    ...resolvedHierarchy.constituents,
+                    ...resolvedHierarchy.wards,
+                    ...resolvedHierarchy.zones,
+                  ]
+                    .filter((item) =>
+                      hierarchyLevelFilter === 'all' ? true : item.level === hierarchyLevelFilter
+                    )
+                    .map((item) => {
+                      const parentNames = [
+                        item.regionId ? resolvedHierarchy.byId.get(item.regionId)?.name : undefined,
+                        item.districtId
+                          ? resolvedHierarchy.byId.get(item.districtId)?.name
+                          : undefined,
+                        item.constituentId
+                          ? resolvedHierarchy.byId.get(item.constituentId)?.name
+                          : undefined,
+                        item.sectionId
+                          ? resolvedHierarchy.byId.get(item.sectionId)?.name
+                          : undefined,
+                      ]
+                        .filter((n): n is string => Boolean(n))
+                        .map((n) => formatTerritoryDisplayName(n));
+
+                      return (
+                        <div
+                          key={item.id}
+                          className="px-5 py-2.5 flex items-center justify-between gap-3 text-xs hover:bg-emerald-50/40"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-semibold text-slate-900 truncate">
+                              {formatTerritoryDisplayName(item.name)}{' '}
+                              {item.code && (
+                                <span className="font-mono text-slate-500 font-normal">
+                                  ({item.code})
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-slate-500 truncate">
+                              {formatTerritoryLevelLabel(item.level)}
+                              {parentNames.length > 0 ? ` · ${parentNames.join(' / ')}` : ''}
+                              {item.source === 'delegate_db'
+                                ? ' · Delegate DB'
+                                : item.source === 'merged'
+                                  ? ' · Delegate DB + Firestore'
+                                  : ' · Firestore'}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-3 shrink-0">
+                            <span className="font-mono text-[11px] font-semibold text-emerald-900 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+                              {item.delegateCount} delegate{item.delegateCount === 1 ? '' : 's'}
+                            </span>
+                            {item.firestoreId && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await deleteTerritoryUnit(item.firestoreId!);
+                                  await onAudit(
+                                    'TERRITORY_DELETED',
+                                    `Removed ${formatTerritoryLevelLabel(item.level)} "${formatTerritoryDisplayName(item.name)}".`,
+                                    'territory'
+                                  );
+                                }}
+                                className="p-1.5 rounded text-slate-400 hover:text-red-600 hover:bg-red-50"
+                                aria-label={`Delete ${formatTerritoryDisplayName(item.name)}`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
+              </div>
+            ) : (
+              <div className="max-h-[480px] overflow-y-auto divide-y divide-slate-100">
+                {territories.map((t) => {
+                  const rosterCount = delegates.filter(
+                    (d) =>
+                      (t.level === 'region' && d.regionId === t.id) ||
+                      (t.level === 'district' && d.districtId === t.id) ||
+                      (t.level === 'constituent' && d.constituentId === t.id) ||
+                      (t.level === 'section' && d.sectionId === t.id) ||
+                      (t.level === 'zone' && d.zoneId === t.id)
+                  ).length;
+                  const officialStats =
+                    t.level === 'region'
+                      ? matchLookup?.countOfficialForRegion(t.name)
+                      : t.level === 'district'
+                        ? matchLookup?.countOfficialForDistrict(t.name)
+                        : undefined;
+                  const matchedHierarchyUnit =
+                    t.level === 'region'
+                      ? resolvedHierarchy.regions.find((r) => r.firestoreId === t.id)
+                      : t.level === 'district'
+                        ? resolvedHierarchy.districts.find((d) => d.firestoreId === t.id)
+                        : t.level === 'constituent'
+                          ? resolvedHierarchy.constituents.find((c) => c.firestoreId === t.id)
+                          : undefined;
+                  const nationalCount = matchedHierarchyUnit
+                    ? matchedHierarchyUnit.delegateCount
+                    : t.level === 'region' || t.level === 'district'
+                      ? countNationalDelegatesForArea(resolvedNationalSummary, t.level, t.name)
+                      : undefined;
+                  const displayName = formatTerritoryDisplayName(t.name);
+                  const levelLabel = formatTerritoryLevelLabel(t.level);
+                  return (
+                    <div
+                      key={t.id}
+                      className="px-5 py-3 flex items-center justify-between gap-3 text-xs hover:bg-emerald-50/40"
+                    >
+                      <div>
+                        <div className="font-semibold text-slate-900">
+                          {displayName}{' '}
+                          <span className="font-mono text-slate-500 font-normal">({t.code})</span>
+                        </div>
+                        <div className="text-slate-500">
+                          {levelLabel} · Roster: {rosterCount}
+                          {typeof nationalCount === 'number'
+                            ? ` · National Delegates: ${nationalCount}`
+                            : ''}
+                          {officialStats
+                            ? ` · 14th NDC: ${officialStats.matched}/${officialStats.total}`
+                            : ''}{' '}
+                          · Target: {t.targetVolunteers} ·{' '}
+                          <span className="font-mono">
+                            {t.lat.toFixed(4)}, {t.lng.toFixed(4)}
+                          </span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await deleteTerritoryUnit(t.id);
+                          await onAudit(
+                            'TERRITORY_DELETED',
+                            `Removed ${levelLabel} "${displayName}".`,
+                            'territory'
+                          );
+                        }}
+                        className="p-1.5 rounded text-slate-400 hover:text-red-600 hover:bg-red-50"
+                        aria-label={`Delete ${displayName}`}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  );
+                })}
+                {territories.length === 0 && (
+                  <div className="px-5 py-10 text-center text-xs text-slate-500">
+                    No Firestore territory documents configured yet. Use the form on the left to add
+                    Wards or Zones.
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}

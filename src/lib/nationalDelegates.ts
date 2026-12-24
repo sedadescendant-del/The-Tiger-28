@@ -1,3 +1,5 @@
+import type { TerritoryFilter, TerritoryLevel, TerritoryUnit } from '../types/campaign';
+
 export const NATIONAL_DELEGATE_CAMPAIGN_ID = 'ak28';
 export const NATIONAL_DELEGATE_COLLECTION = 'iemocMembers';
 
@@ -781,4 +783,577 @@ export function mergeOfficialPdfWithFirestoreEntries(
 
   return merged;
 }
+
+export function formatTerritoryLevelLabel(level: TerritoryLevel | string): string {
+  switch (level.toLowerCase()) {
+    case 'region':
+      return 'Region';
+    case 'district':
+      return 'District';
+    case 'constituent':
+      return 'Constituent';
+    case 'section':
+    case 'ward':
+      return 'Ward';
+    case 'zone':
+      return 'Zone';
+    default:
+      return level;
+  }
+}
+
+export function formatTerritoryDisplayName(name: string): string {
+  return name.replace(/\bSection\b/g, 'Ward').replace(/\bsection\b/g, 'ward');
+}
+
+export function formatTerritoryPath(path: string): string {
+  return path.replace(/\bSections\b/g, 'Wards').replace(/\bSection\b/g, 'Ward');
+}
+
+export interface HierarchyOption {
+  id: string;
+  name: string;
+  code?: string;
+  level: TerritoryLevel;
+  regionId?: string;
+  districtId?: string;
+  constituentId?: string;
+  sectionId?: string;
+  delegateCount: number;
+  rosterCount?: number;
+  source: 'delegate_db' | 'firestore' | 'merged';
+  firestoreId?: string;
+}
+
+export interface DelegateTerritoryHierarchy {
+  regions: HierarchyOption[];
+  districts: HierarchyOption[];
+  constituents: HierarchyOption[];
+  wards: HierarchyOption[];
+  zones: HierarchyOption[];
+  byId: Map<string, HierarchyOption>;
+}
+
+function slugifyKey(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
+export function normalizeRegionKey(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, '')
+    .replace(/\b(region|province|area)\b/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function normalizeDistrictKey(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, '')
+    .replace(/\bdistrict\b/g, '')
+    .replace(/[-/]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function normalizeConstituentKey(raw: string): string {
+  const numMatch = raw.match(/\b(\d{1,3})\b/);
+  if (numMatch) {
+    return String(Number(numMatch[1])).padStart(3, '0');
+  }
+  return raw
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, '')
+    .replace(/\bconstituency\b/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function inferCanonicalRegionFromEntry(entry: CommitteeEntryRecord): string | undefined {
+  if (entry.section === 'DIASPORA REGIONAL EXECUTIVE') return undefined;
+  if (entry.section === 'PARTY ORGANISATIONS EXECUTIVE DELEGATES') return undefined;
+  if (entry.section === 'STUDENT MEMBERSHIP') return undefined;
+
+  if (entry.district?.trim()) {
+    return resolveCanonicalRegionFromDistrict(entry.district);
+  }
+  const region = entry.region?.trim();
+  if (region && REGIONAL_EXECUTIVE_REGIONS.includes(region)) {
+    return region;
+  }
+  return undefined;
+}
+
+function regionMatchesKey(entryRegionKey: string, targetRegionKey: string): boolean {
+  if (!entryRegionKey || !targetRegionKey) return false;
+  if (entryRegionKey === targetRegionKey) return true;
+  // Legacy seeded "Northern Province" maps to both North East and North West
+  if (targetRegionKey === 'northern' && entryRegionKey.startsWith('north')) return true;
+  if (entryRegionKey === 'northern' && targetRegionKey.startsWith('north')) return true;
+  return false;
+}
+
+function districtMatchesKey(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  // Seeded "Western Area Urban" matches "Western Urban"
+  const normA = a.replace(/\barea\b/g, '').replace(/\s+/g, ' ').trim();
+  const normB = b.replace(/\barea\b/g, '').replace(/\s+/g, ' ').trim();
+  if (normA === normB) return true;
+  return false;
+}
+
+export function buildDelegateTerritoryHierarchy(
+  nationalDelegates: CommitteeEntryRecord[],
+  territories: TerritoryUnit[]
+): DelegateTerritoryHierarchy {
+  const regionMap = new Map<string, HierarchyOption>();
+  const districtMap = new Map<string, HierarchyOption>();
+  const constituentMap = new Map<string, HierarchyOption>();
+  const byId = new Map<string, HierarchyOption>();
+
+  const regionKeyToId = new Map<string, string>();
+  const districtKeyToId = new Map<string, string>();
+  const constituentKeyToId = new Map<string, string>();
+
+  const ensureRegion = (
+    name: string,
+    source: 'delegate_db' | 'firestore' = 'delegate_db',
+    firestoreId?: string
+  ): HierarchyOption => {
+    const cleanName = name.trim();
+    const key = normalizeRegionKey(cleanName);
+    const existingId = regionKeyToId.get(key);
+    if (existingId) {
+      const existing = regionMap.get(existingId)!;
+      if (firestoreId && !existing.firestoreId) {
+        existing.firestoreId = firestoreId;
+        existing.source = 'merged';
+      }
+      return existing;
+    }
+    const id = `del_reg_${slugifyKey(key || cleanName)}`;
+    const opt: HierarchyOption = {
+      id,
+      name: cleanName,
+      code: cleanName.slice(0, 3).toUpperCase(),
+      level: 'region',
+      delegateCount: 0,
+      source,
+      firestoreId,
+    };
+    regionMap.set(id, opt);
+    regionKeyToId.set(key, id);
+    byId.set(id, opt);
+    return opt;
+  };
+
+  const ensureDistrict = (
+    name: string,
+    regionId: string,
+    source: 'delegate_db' | 'firestore' = 'delegate_db',
+    firestoreId?: string
+  ): HierarchyOption => {
+    const cleanName = name.trim();
+    const key = normalizeDistrictKey(cleanName);
+    const existingId = districtKeyToId.get(key);
+    if (existingId) {
+      const existing = districtMap.get(existingId)!;
+      if (firestoreId && !existing.firestoreId) {
+        existing.firestoreId = firestoreId;
+        existing.source = 'merged';
+      }
+      return existing;
+    }
+    const id = `del_dist_${slugifyKey(key || cleanName)}`;
+    const opt: HierarchyOption = {
+      id,
+      name: cleanName,
+      level: 'district',
+      regionId,
+      delegateCount: 0,
+      source,
+      firestoreId,
+    };
+    districtMap.set(id, opt);
+    districtKeyToId.set(key, id);
+    byId.set(id, opt);
+    return opt;
+  };
+
+  const ensureConstituent = (
+    name: string,
+    districtId: string,
+    regionId: string,
+    source: 'delegate_db' | 'firestore' = 'delegate_db',
+    firestoreId?: string
+  ): HierarchyOption => {
+    const cleanName = name.trim();
+    const key = normalizeConstituentKey(cleanName);
+    const existingId = constituentKeyToId.get(key);
+    if (existingId) {
+      const existing = constituentMap.get(existingId)!;
+      if (firestoreId && !existing.firestoreId) {
+        existing.firestoreId = firestoreId;
+        existing.source = 'merged';
+      }
+      return existing;
+    }
+    const id = `del_con_${slugifyKey(key || cleanName)}`;
+    const opt: HierarchyOption = {
+      id,
+      name: cleanName,
+      code: key,
+      level: 'constituent',
+      regionId,
+      districtId,
+      delegateCount: 0,
+      source,
+      firestoreId,
+    };
+    constituentMap.set(id, opt);
+    constituentKeyToId.set(key, id);
+    byId.set(id, opt);
+    return opt;
+  };
+
+  // 1. Seed canonical 5 Regions & Districts from Delegate configuration
+  for (const regionName of REGIONAL_EXECUTIVE_REGIONS) {
+    const reg = ensureRegion(regionName, 'delegate_db');
+    for (const districtName of DISTRICTS_BY_REGION[regionName] ?? []) {
+      const dist = ensureDistrict(districtName, reg.id, 'delegate_db');
+      for (const constituentName of CONSTITUENCIES_BY_DISTRICT[districtName] ?? []) {
+        ensureConstituent(constituentName, dist.id, reg.id, 'delegate_db');
+      }
+    }
+  }
+
+  // 2. Tally live Delegate database counts and include any custom Delegate regions/districts/constituents
+  for (const entry of nationalDelegates) {
+    const regionName = inferCanonicalRegionFromEntry(entry);
+    const regOpt = regionName ? ensureRegion(regionName, 'delegate_db') : undefined;
+    if (regOpt) {
+      regOpt.delegateCount += 1;
+    }
+
+    const districtName = entry.district?.trim();
+    let distOpt: HierarchyOption | undefined;
+    if (districtName) {
+      const resolvedReg =
+        regOpt ??
+        ensureRegion(
+          resolveCanonicalRegionFromDistrict(districtName) ?? 'Western Region',
+          'delegate_db'
+        );
+      distOpt = ensureDistrict(districtName, resolvedReg.id, 'delegate_db');
+      distOpt.delegateCount += 1;
+    }
+
+    const constituentName = entry.constituent?.trim();
+    if (constituentName && distOpt) {
+      const conOpt = ensureConstituent(
+        constituentName,
+        distOpt.id,
+        distOpt.regionId!,
+        'delegate_db'
+      );
+      conOpt.delegateCount += 1;
+    }
+  }
+
+  // 3. Map Firestore territories (linking legacy IDs to canonical Delegate hierarchy IDs)
+  const fsIdToCanonicalId = new Map<string, string>();
+  const fsRegions = territories.filter((t) => t.level === 'region');
+  const fsDistricts = territories.filter((t) => t.level === 'district');
+  const fsConstituents = territories.filter((t) => t.level === 'constituent');
+
+  for (const r of fsRegions) {
+    const rKey = normalizeRegionKey(r.name);
+    const matchedRegId = regionKeyToId.get(rKey);
+    if (matchedRegId) {
+      const opt = regionMap.get(matchedRegId)!;
+      opt.firestoreId = r.id;
+      opt.source = 'merged';
+      fsIdToCanonicalId.set(r.id, matchedRegId);
+    } else if (rKey === 'northern') {
+      // Legacy "Northern Province" covers North East & North West in Delegate DB; keep mapped carefully
+      fsIdToCanonicalId.set(r.id, `del_reg_north_east`);
+    } else {
+      const opt = ensureRegion(r.name, 'firestore', r.id);
+      fsIdToCanonicalId.set(r.id, opt.id);
+    }
+  }
+
+  for (const d of fsDistricts) {
+    const dKey = normalizeDistrictKey(d.name);
+    let matchedDistId: string | undefined;
+    for (const [k, id] of districtKeyToId.entries()) {
+      if (districtMatchesKey(k, dKey)) {
+        matchedDistId = id;
+        break;
+      }
+    }
+    if (matchedDistId) {
+      const opt = districtMap.get(matchedDistId)!;
+      opt.firestoreId = d.id;
+      opt.source = 'merged';
+      fsIdToCanonicalId.set(d.id, matchedDistId);
+    } else {
+      const parentRegId =
+        (d.regionId && fsIdToCanonicalId.get(d.regionId)) || 'del_reg_western';
+      const opt = ensureDistrict(d.name, parentRegId, 'firestore', d.id);
+      fsIdToCanonicalId.set(d.id, opt.id);
+    }
+  }
+
+  for (const c of fsConstituents) {
+    const cKey = normalizeConstituentKey(c.code || c.name);
+    const matchedConId = constituentKeyToId.get(cKey);
+    if (matchedConId) {
+      const opt = constituentMap.get(matchedConId)!;
+      opt.firestoreId = c.id;
+      opt.source = 'merged';
+      fsIdToCanonicalId.set(c.id, matchedConId);
+    } else {
+      const parentDistId =
+        (c.districtId && fsIdToCanonicalId.get(c.districtId)) || 'del_dist_western_urban';
+      const parentDist = districtMap.get(parentDistId);
+      const parentRegId =
+        parentDist?.regionId ||
+        (c.regionId && fsIdToCanonicalId.get(c.regionId)) ||
+        'del_reg_western';
+      const opt = ensureConstituent(c.name, parentDistId, parentRegId, 'firestore', c.id);
+      fsIdToCanonicalId.set(c.id, opt.id);
+    }
+  }
+
+  // 4. Build Wards (Firestore level === 'section') and Zones (Firestore level === 'zone')
+  const wards: HierarchyOption[] = territories
+    .filter((t) => t.level === 'section')
+    .map((t) => {
+      const conId = t.constituentId ? fsIdToCanonicalId.get(t.constituentId) : undefined;
+      const conOpt = conId ? constituentMap.get(conId) : undefined;
+      const distId =
+        conOpt?.districtId || (t.districtId ? fsIdToCanonicalId.get(t.districtId) : undefined);
+      const distOpt = distId ? districtMap.get(distId) : undefined;
+      const regId =
+        distOpt?.regionId || (t.regionId ? fsIdToCanonicalId.get(t.regionId) : undefined);
+      const opt: HierarchyOption = {
+        id: t.id,
+        name: formatTerritoryDisplayName(t.name),
+        code: t.code,
+        level: 'section',
+        regionId: regId,
+        districtId: distId,
+        constituentId: conId,
+        delegateCount: 0,
+        source: 'firestore',
+        firestoreId: t.id,
+      };
+      byId.set(opt.id, opt);
+      return opt;
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  const zones: HierarchyOption[] = territories
+    .filter((t) => t.level === 'zone')
+    .map((t) => {
+      const wardOpt = t.sectionId ? byId.get(t.sectionId) : undefined;
+      const conId =
+        wardOpt?.constituentId ||
+        (t.constituentId ? fsIdToCanonicalId.get(t.constituentId) : undefined);
+      const distId =
+        wardOpt?.districtId || (t.districtId ? fsIdToCanonicalId.get(t.districtId) : undefined);
+      const regId =
+        wardOpt?.regionId || (t.regionId ? fsIdToCanonicalId.get(t.regionId) : undefined);
+      const opt: HierarchyOption = {
+        id: t.id,
+        name: formatTerritoryDisplayName(t.name),
+        code: t.code,
+        level: 'zone',
+        regionId: regId,
+        districtId: distId,
+        constituentId: conId,
+        sectionId: t.sectionId,
+        delegateCount: 0,
+        source: 'firestore',
+        firestoreId: t.id,
+      };
+      byId.set(opt.id, opt);
+      return opt;
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  const regions = Array.from(regionMap.values()).sort((a, b) => {
+    const idxA = REGIONAL_EXECUTIVE_REGIONS.indexOf(a.name);
+    const idxB = REGIONAL_EXECUTIVE_REGIONS.indexOf(b.name);
+    if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+    if (idxA !== -1) return -1;
+    if (idxB !== -1) return 1;
+    return a.name.localeCompare(b.name);
+  });
+
+  const districts = Array.from(districtMap.values()).sort((a, b) =>
+    a.name.localeCompare(b.name)
+  );
+  const constituents = Array.from(constituentMap.values()).sort((a, b) =>
+    a.name.localeCompare(b.name)
+  );
+
+  return { regions, districts, constituents, wards, zones, byId };
+}
+
+export function matchesNationalDelegateFilter(
+  entry: CommitteeEntryRecord,
+  filter: TerritoryFilter,
+  hierarchy: DelegateTerritoryHierarchy
+): boolean {
+  if (!filter.regionId && !filter.districtId && !filter.constituentId && !filter.sectionId && !filter.zoneId) {
+    return true;
+  }
+
+  let targetRegionId = filter.regionId;
+  let targetDistrictId = filter.districtId;
+  let targetConstituentId = filter.constituentId;
+
+  if (filter.zoneId) {
+    const zone = hierarchy.byId.get(filter.zoneId);
+    if (zone) {
+      targetConstituentId = targetConstituentId || zone.constituentId || '';
+      targetDistrictId = targetDistrictId || zone.districtId || '';
+      targetRegionId = targetRegionId || zone.regionId || '';
+    }
+  }
+  if (filter.sectionId) {
+    const ward = hierarchy.byId.get(filter.sectionId);
+    if (ward) {
+      targetConstituentId = targetConstituentId || ward.constituentId || '';
+      targetDistrictId = targetDistrictId || ward.districtId || '';
+      targetRegionId = targetRegionId || ward.regionId || '';
+    }
+  }
+
+  if (targetConstituentId) {
+    const conOpt = hierarchy.byId.get(targetConstituentId);
+    if (!conOpt || !entry.constituent) return false;
+    return normalizeConstituentKey(entry.constituent) === normalizeConstituentKey(conOpt.code || conOpt.name);
+  }
+
+  if (targetDistrictId) {
+    const distOpt = hierarchy.byId.get(targetDistrictId);
+    if (!distOpt || !entry.district) return false;
+    return districtMatchesKey(
+      normalizeDistrictKey(entry.district),
+      normalizeDistrictKey(distOpt.name)
+    );
+  }
+
+  if (targetRegionId) {
+    const regOpt = hierarchy.byId.get(targetRegionId);
+    if (!regOpt) return false;
+    const entryRegion = inferCanonicalRegionFromEntry(entry);
+    if (!entryRegion) return false;
+    return regionMatchesKey(
+      normalizeRegionKey(entryRegion),
+      normalizeRegionKey(regOpt.name)
+    );
+  }
+
+  return true;
+}
+
+export function matchesRecordTerritoryFilter(
+  record: {
+    regionId: string;
+    districtId?: string;
+    constituentId?: string;
+    sectionId?: string;
+    zoneId?: string;
+  },
+  filter: TerritoryFilter,
+  hierarchy: DelegateTerritoryHierarchy,
+  territories: TerritoryUnit[]
+): boolean {
+  if (filter.zoneId && record.zoneId !== filter.zoneId) return false;
+  if (filter.sectionId && record.sectionId !== filter.sectionId) return false;
+
+  if (filter.constituentId) {
+    if (record.constituentId === filter.constituentId) {
+      // direct match
+    } else {
+      const conOpt = hierarchy.byId.get(filter.constituentId);
+      if (conOpt?.firestoreId) {
+        if (record.constituentId !== conOpt.firestoreId) return false;
+      } else {
+        const recCon = territories.find((t) => t.id === record.constituentId);
+        if (!recCon || !conOpt) return false;
+        if (
+          normalizeConstituentKey(recCon.code || recCon.name) !==
+          normalizeConstituentKey(conOpt.code || conOpt.name)
+        ) {
+          return false;
+        }
+      }
+    }
+  }
+
+  if (filter.districtId) {
+    if (record.districtId === filter.districtId) {
+      // direct match
+    } else {
+      const distOpt = hierarchy.byId.get(filter.districtId);
+      if (distOpt?.firestoreId) {
+        if (record.districtId !== distOpt.firestoreId) return false;
+      } else {
+        const recDist = territories.find((t) => t.id === record.districtId);
+        if (!recDist || !distOpt) return false;
+        if (
+          !districtMatchesKey(
+            normalizeDistrictKey(recDist.name),
+            normalizeDistrictKey(distOpt.name)
+          )
+        ) {
+          return false;
+        }
+      }
+    }
+  }
+
+  if (filter.regionId) {
+    if (record.regionId === filter.regionId) {
+      // direct match
+    } else {
+      const regOpt = hierarchy.byId.get(filter.regionId);
+      if (regOpt?.firestoreId) {
+        if (record.regionId !== regOpt.firestoreId) return false;
+      } else {
+        const recReg = territories.find((t) => t.id === record.regionId);
+        if (!recReg || !regOpt) return false;
+        if (
+          !regionMatchesKey(normalizeRegionKey(recReg.name), normalizeRegionKey(regOpt.name))
+        ) {
+          return false;
+        }
+      }
+    }
+  }
+
+  return true;
+}
+
+export function resolveTerritoryFilterName(
+  id: string,
+  hierarchy: DelegateTerritoryHierarchy,
+  territories: TerritoryUnit[]
+): string | undefined {
+  const fromHierarchy = hierarchy.byId.get(id);
+  if (fromHierarchy) return fromHierarchy.name;
+  const fromFs = territories.find((t) => t.id === id);
+  return fromFs ? formatTerritoryDisplayName(fromFs.name) : undefined;
+}
+
 

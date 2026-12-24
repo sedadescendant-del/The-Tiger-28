@@ -4,6 +4,9 @@ import autoTable from 'jspdf-autotable';
 import { SLPP_14TH_DELEGATE_LIST } from '../data/slpp14thDelegates';
 import type { OfficialMatchLookup } from './delegateInsights';
 import {
+  formatTerritoryDisplayName,
+  formatTerritoryLevelLabel,
+  formatTerritoryPath,
   getEntryDisplayCategory,
   summarizeNationalDelegates,
   type CommitteeEntryRecord,
@@ -173,7 +176,7 @@ export async function exportDelegatesPdf(
           d.sex,
           d.telephone || 'Protected',
           d.address || 'Protected',
-          d.territoryPath,
+          formatTerritoryPath(d.territoryPath),
           m ? `${m.category} (p.${m.page})` : 'Unlinked',
           d.status.toUpperCase(),
           `${d.lat.toFixed(4)}, ${d.lng.toFixed(4)}`,
@@ -233,7 +236,7 @@ export async function exportDonationsPdf(
       d.donorCategory,
       `${d.currency} ${d.amount.toLocaleString()}`,
       d.method,
-      d.territoryPath,
+      formatTerritoryPath(d.territoryPath),
       d.recordedByName,
       d.status.toUpperCase(),
       toIsoString(d.createdAt).slice(0, 16).replace('T', ' '),
@@ -396,7 +399,7 @@ export async function exportCampaignExcel(params: {
       sex: d.sex,
       telephone: d.telephone || 'Protected',
       address: d.address || 'Protected',
-      territoryPath: d.territoryPath,
+      territoryPath: formatTerritoryPath(d.territoryPath),
       officialCategory: m ? m.category : 'Unlinked',
       officialPage: m ? m.page : '',
       officialArea: m ? `${m.region} / ${m.district}` : '',
@@ -429,7 +432,7 @@ export async function exportCampaignExcel(params: {
       currency: d.currency,
       amount: d.amount,
       method: d.method,
-      territoryPath: d.territoryPath,
+      territoryPath: formatTerritoryPath(d.territoryPath),
       recordedByName: d.recordedByName,
       status: d.status,
       createdAt: toIsoString(d.createdAt),
@@ -449,9 +452,9 @@ export async function exportCampaignExcel(params: {
   styleHeader(terSheet.getRow(1));
   territories.forEach((t) =>
     terSheet.addRow({
-      level: t.level.toUpperCase(),
+      level: formatTerritoryLevelLabel(t.level).toUpperCase(),
       code: t.code,
-      name: t.name,
+      name: formatTerritoryDisplayName(t.name),
       targetVolunteers: t.targetVolunteers,
       lat: t.lat,
       lng: t.lng,

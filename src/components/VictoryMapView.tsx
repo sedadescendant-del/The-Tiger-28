@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { DELEGATE_DOCUMENT_URL } from '../data/slpp14thDelegates';
 import type { OfficialMatchLookup } from '../lib/delegateInsights';
+import { formatTerritoryPath } from '../lib/nationalDelegates';
 import type { DelegateRecord, GpsCheckIn, TerritoryUnit } from '../types/campaign';
 import { formatTimestamp } from '../lib/firebase';
 
@@ -256,7 +257,7 @@ export const VictoryMapView: React.FC<Props> = ({
             Real-Time Victory Geolocation Map
           </h2>
           <p className="text-sm text-emerald-200/80">
-            Live volunteer telemetry across regions, districts, constituents, sections, and zones
+            Live volunteer telemetry across regions, districts, constituents, wards, and zones
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3 text-xs text-emerald-100">
@@ -419,7 +420,7 @@ export const VictoryMapView: React.FC<Props> = ({
                           </div>
                         )}
                         <div className="text-[11px] text-slate-600">
-                          {activeSelectedDelegate.territoryPath}
+                          {formatTerritoryPath(activeSelectedDelegate.territoryPath)}
                         </div>
                         <div className="font-mono text-[11px] text-slate-500">
                           {activeSelectedDelegate.lat.toFixed(5)},{' '}
@@ -487,7 +488,7 @@ export const VictoryMapView: React.FC<Props> = ({
                         </div>
                       )}
                       <div className="text-[11px] text-emerald-300/75 mt-1 truncate">
-                        {d.territoryPath}
+                        {formatTerritoryPath(d.territoryPath)}
                       </div>
                       <div className="font-mono text-[11px] text-amber-200 mt-1.5 tabular-nums">
                         LAT {d.lat.toFixed(5)} · LNG {d.lng.toFixed(5)}
@@ -550,7 +551,9 @@ export const VictoryMapView: React.FC<Props> = ({
                     </div>
                   )}
                   <p className="text-xs text-slate-600">{c.activityNote || 'GPS check-in logged'}</p>
-                  <div className="text-[11px] text-slate-500 truncate">{c.territoryPath}</div>
+                  <div className="text-[11px] text-slate-500 truncate">
+                    {formatTerritoryPath(c.territoryPath)}
+                  </div>
                   <div className="font-mono text-[11px] text-emerald-800 tabular-nums">
                     {c.lat.toFixed(5)}, {c.lng.toFixed(5)} · ±{c.accuracyMeters}m
                   </div>

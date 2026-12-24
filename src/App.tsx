@@ -74,10 +74,14 @@ import {
 } from './lib/delegateInsights';
 import { PDF_DELEGATE_ALLOCATION } from './data/pdfDelegateAllocation';
 import {
+  buildDelegateTerritoryHierarchy,
   loadHiddenPdfDelegateIds,
+  matchesNationalDelegateFilter,
+  matchesRecordTerritoryFilter,
   mergeOfficialPdfWithFirestoreEntries,
   NATIONAL_DELEGATE_CAMPAIGN_ID,
   NATIONAL_DELEGATE_COLLECTION,
+  resolveTerritoryFilterName,
   saveHiddenPdfDelegateIds,
   summarizeNationalDelegates,
   type CommitteeEntryRecord,
@@ -670,9 +674,27 @@ function CampaignAppShell() {
     });
   }, []);
 
+  const territoryHierarchy = useMemo(
+    () => buildDelegateTerritoryHierarchy(nationalDelegates, territories),
+    [nationalDelegates, territories]
+  );
+
+  const filteredNationalDelegates = useMemo(
+    () =>
+      nationalDelegates.filter((entry) =>
+        matchesNationalDelegateFilter(entry, territoryFilter, territoryHierarchy)
+      ),
+    [nationalDelegates, territoryFilter, territoryHierarchy]
+  );
+
   const nationalSummary = useMemo(
     () => summarizeNationalDelegates(nationalDelegates),
     [nationalDelegates]
+  );
+
+  const filteredNationalSummary = useMemo(
+    () => summarizeNationalDelegates(filteredNationalDelegates),
+    [filteredNationalDelegates]
   );
 
   const matchLookup = useMemo(
@@ -680,31 +702,21 @@ function CampaignAppShell() {
     [delegates, mergeSettings]
   );
 
-  // Territory-Filtered Views
+  // Territory-Filtered Views (reflecting full Delegate database hierarchy)
   const filteredDelegates = useMemo(
     () =>
-      delegates.filter(
-        (d) =>
-          (!territoryFilter.regionId || d.regionId === territoryFilter.regionId) &&
-          (!territoryFilter.districtId || d.districtId === territoryFilter.districtId) &&
-          (!territoryFilter.constituentId || d.constituentId === territoryFilter.constituentId) &&
-          (!territoryFilter.sectionId || d.sectionId === territoryFilter.sectionId) &&
-          (!territoryFilter.zoneId || d.zoneId === territoryFilter.zoneId)
+      delegates.filter((d) =>
+        matchesRecordTerritoryFilter(d, territoryFilter, territoryHierarchy, territories)
       ),
-    [delegates, territoryFilter]
+    [delegates, territoryFilter, territoryHierarchy, territories]
   );
 
   const filteredDonations = useMemo(
     () =>
-      donations.filter(
-        (d) =>
-          (!territoryFilter.regionId || d.regionId === territoryFilter.regionId) &&
-          (!territoryFilter.districtId || d.districtId === territoryFilter.districtId) &&
-          (!territoryFilter.constituentId || d.constituentId === territoryFilter.constituentId) &&
-          (!territoryFilter.sectionId || d.sectionId === territoryFilter.sectionId) &&
-          (!territoryFilter.zoneId || d.zoneId === territoryFilter.zoneId)
+      donations.filter((d) =>
+        matchesRecordTerritoryFilter(d, territoryFilter, territoryHierarchy, territories)
       ),
-    [donations, territoryFilter]
+    [donations, territoryFilter, territoryHierarchy, territories]
   );
 
   const scopeLabel = useMemo(() => {
@@ -716,10 +728,10 @@ function CampaignAppShell() {
       territoryFilter.zoneId,
     ]
       .filter(Boolean)
-      .map((id) => territories.find((t) => t.id === id)?.name)
+      .map((id) => resolveTerritoryFilterName(id, territoryHierarchy, territories))
       .filter(Boolean);
     return names.length > 0 ? names.join(' / ') : 'All Regions (National)';
-  }, [territoryFilter, territories]);
+  }, [territoryFilter, territoryHierarchy, territories]);
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -839,7 +851,7 @@ function CampaignAppShell() {
 
           <p className="text-sm text-emerald-100/85 leading-relaxed">
             Secure grassroots campaign command center spanning Region, District, Constituent,
-            Section, and Zone units with live geolocation, verified donation tracking, biometric
+            Ward, and Zone units with live geolocation, verified donation tracking, biometric
             authentication, and encrypted PDF audit archival.
           </p>
 
@@ -1244,6 +1256,8 @@ function CampaignAppShell() {
           {activeTab !== 'admin' && activeTab !== 'delegates' && (
             <TerritoryCascadeFilter
               territories={territories}
+              nationalDelegates={nationalDelegates}
+              hierarchy={territoryHierarchy}
               filter={territoryFilter}
               onChange={setTerritoryFilter}
               compact
@@ -1253,11 +1267,12 @@ function CampaignAppShell() {
           {activeTab === 'analytics' && (
             <AnalyticsDashboard
               delegates={filteredDelegates}
-              nationalDelegates={nationalDelegates}
-              nationalSummary={nationalSummary}
+              nationalDelegates={filteredNationalDelegates}
+              nationalSummary={filteredNationalSummary}
               nationalDelegatesLoading={false}
               donations={filteredDonations}
               territories={territories}
+              hierarchy={territoryHierarchy}
               checkIns={checkIns}
               settings={settings}
               filter={territoryFilter}
@@ -1266,12 +1281,17 @@ function CampaignAppShell() {
               onOpenDelegates={handleOpenDelegatesPage}
               onOpenDelegatesMerge={handleOpenDelegatesMerge}
               onExportPdf={() =>
-                exportDelegatesPdf(filteredDelegates, scopeLabel, matchLookup, nationalDelegates)
+                exportDelegatesPdf(
+                  filteredDelegates,
+                  scopeLabel,
+                  matchLookup,
+                  filteredNationalDelegates
+                )
               }
               onExportExcel={() =>
                 exportCampaignExcel({
                   delegates: filteredDelegates,
-                  nationalDelegates,
+                  nationalDelegates: filteredNationalDelegates,
                   donations: filteredDonations,
                   territories,
                   auditLogs,
@@ -1286,7 +1306,7 @@ function CampaignAppShell() {
           {activeTab === 'map' && (
             <VictoryMapView
               delegates={filteredDelegates}
-              nationalDelegatesCount={nationalSummary.total}
+              nationalDelegatesCount={filteredNationalSummary.total}
               territories={territories}
               checkIns={checkIns}
               mapsQuotaExceeded={mapsQuotaExceeded}
@@ -1393,6 +1413,7 @@ function CampaignAppShell() {
               nationalDelegates={nationalDelegates}
               nationalSummary={nationalSummary}
               territories={territories}
+              hierarchy={territoryHierarchy}
               auditLogs={auditLogs}
               settings={settings}
               currentUserUid={firebaseUser.uid}

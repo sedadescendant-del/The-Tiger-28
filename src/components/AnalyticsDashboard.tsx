@@ -33,9 +33,12 @@ import type {
 } from '../types/campaign';
 import type { OfficialMatchLookup } from '../lib/delegateInsights';
 import {
+  buildDelegateTerritoryHierarchy,
   countNationalDelegatesForArea,
+  formatTerritoryPath,
   summarizeNationalDelegates,
   type CommitteeEntryRecord,
+  type DelegateTerritoryHierarchy,
   type NationalDelegatesSummary,
 } from '../lib/nationalDelegates';
 import { formatTimestamp, toIsoString } from '../lib/firebase';
@@ -47,6 +50,7 @@ interface Props {
   nationalDelegatesLoading?: boolean;
   donations: DonationRecord[];
   territories: TerritoryUnit[];
+  hierarchy?: DelegateTerritoryHierarchy;
   checkIns: GpsCheckIn[];
   settings: CampaignSettings;
   filter: TerritoryFilter;
@@ -65,6 +69,7 @@ export const AnalyticsDashboard: React.FC<Props> = ({
   nationalDelegatesLoading = false,
   donations,
   territories,
+  hierarchy: hierarchyProp,
   checkIns,
   settings,
   filter,
@@ -80,15 +85,18 @@ export const AnalyticsDashboard: React.FC<Props> = ({
     [nationalSummary, nationalDelegates]
   );
 
-  const regions = territories.filter((t) => t.level === 'region');
-  const zones = territories.filter(
-    (t) =>
-      t.level === 'zone' &&
-      (!filter.regionId || t.regionId === filter.regionId) &&
-      (!filter.districtId || t.districtId === filter.districtId) &&
-      (!filter.constituentId || t.constituentId === filter.constituentId) &&
-      (!filter.sectionId || t.sectionId === filter.sectionId) &&
-      (!filter.zoneId || t.id === filter.zoneId)
+  const hierarchy = useMemo(
+    () => hierarchyProp ?? buildDelegateTerritoryHierarchy(nationalDelegates, territories),
+    [hierarchyProp, nationalDelegates, territories]
+  );
+
+  const zones = hierarchy.zones.filter(
+    (z) =>
+      (!filter.regionId || z.regionId === filter.regionId) &&
+      (!filter.districtId || z.districtId === filter.districtId) &&
+      (!filter.constituentId || z.constituentId === filter.constituentId) &&
+      (!filter.sectionId || z.sectionId === filter.sectionId) &&
+      (!filter.zoneId || z.id === filter.zoneId)
   );
 
   const activeZoneIds = new Set(delegates.map((d) => d.zoneId));
@@ -102,13 +110,21 @@ export const AnalyticsDashboard: React.FC<Props> = ({
     ? Math.min(100, Math.round((verifiedTotal / settings.fundraisingGoal) * 100))
     : 0;
 
-  // Regional Chart Data (combines National Delegate summary with grassroots roster & zones)
-  const regionChartData = regions.map((reg) => {
-    const regDelegates = delegates.filter((d) => d.regionId === reg.id).length;
+  // Regional Chart Data (all Regions from Delegate database hierarchy)
+  const regionChartData = hierarchy.regions.map((reg) => {
+    const regDelegates = delegates.filter(
+      (d) =>
+        (reg.firestoreId && d.regionId === reg.firestoreId) ||
+        d.regionId === reg.id
+    ).length;
     const regNational = countNationalDelegatesForArea(summary, 'region', reg.name);
-    const regZones = territories.filter((t) => t.level === 'zone' && t.regionId === reg.id);
+    const regZones = hierarchy.zones.filter((z) => z.regionId === reg.id);
     const regDon = verifiedDonations
-      .filter((d) => d.regionId === reg.id)
+      .filter(
+        (d) =>
+          (reg.firestoreId && d.regionId === reg.firestoreId) ||
+          d.regionId === reg.id
+      )
       .reduce((s, d) => s + d.amount, 0);
     return {
       name: reg.name.replace(' Region', ''),
@@ -157,13 +173,13 @@ export const AnalyticsDashboard: React.FC<Props> = ({
     : 0;
   const unlinkedRosterCount = Math.max(0, delegates.length - verifiedRosterCount);
 
-  // Level counts
+  // 5-Tier Command Matrix counts reflecting the Delegate database hierarchy
   const levelCounts = {
-    Regions: territories.filter((t) => t.level === 'region').length,
-    Districts: territories.filter((t) => t.level === 'district').length,
-    Constituents: territories.filter((t) => t.level === 'constituent').length,
-    Sections: territories.filter((t) => t.level === 'section').length,
-    Zones: territories.filter((t) => t.level === 'zone').length,
+    Regions: hierarchy.regions.length,
+    Districts: hierarchy.districts.length,
+    Constituents: hierarchy.constituents.length,
+    Wards: hierarchy.wards.length,
+    Zones: hierarchy.zones.length,
   };
 
   return (
@@ -645,7 +661,9 @@ export const AnalyticsDashboard: React.FC<Props> = ({
                         )}
                       </span>
                       <span className="text-slate-400 mx-1.5">·</span>
-                      <span className="text-slate-600">{c.territoryPath}</span>
+                      <span className="text-slate-600">
+                        {formatTerritoryPath(c.territoryPath)}
+                      </span>
                     </div>
                     <div className="font-mono text-slate-500 tabular-nums">
                       {c.lat.toFixed(4)}, {c.lng.toFixed(4)} · {formatTimestamp(c.createdAt)}
